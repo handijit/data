@@ -1,0 +1,176 @@
+{
+  "name": "@handijitcom/data",
+  "version": "1.0.0",
+  "description": "Local data for Han Dijit desktop programs: node:sqlite with forward-only program and module migrations, savepoints, integrity checks and recovery; the data contract's record store (UUIDv7 ids, common columns, optimistic lock, soft delete, local and sensitive columns), table registry, hash-chained change journal, number series, tree helper, company and node records, field encryption, sample data and three-way merge; a service bridge that keeps error codes across Electron IPC; a data-process host and utilityProcess client; one-file .zip backups with verified, atomic restore; a dependency-free xlsx, csv and zip codec; an import pipeline with dry-run and undo; Turkish-folded search and unique keys.",
+  "author": "Ahmet ilhan <ahmetilhan.dev@gmail.com>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/handijit/data.git"
+  },
+  "homepage": "https://github.com/handijit/data#readme",
+  "bugs": {
+    "url": "https://github.com/handijit/data/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./build/index.cjs",
+  "module": "./build/index.mjs",
+  "types": "./build/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./build/index.d.mts",
+        "default": "./build/index.mjs"
+      },
+      "require": {
+        "types": "./build/index.d.ts",
+        "default": "./build/index.cjs"
+      },
+      "default": "./build/index.mjs"
+    },
+    "./node": {
+      "import": {
+        "types": "./build/node.d.mts",
+        "default": "./build/node.mjs"
+      },
+      "require": {
+        "types": "./build/node.d.ts",
+        "default": "./build/node.cjs"
+      },
+      "default": "./build/node.mjs"
+    },
+    "./sqlite": {
+      "import": {
+        "types": "./build/sqlite.d.mts",
+        "default": "./build/sqlite.mjs"
+      },
+      "require": {
+        "types": "./build/sqlite.d.ts",
+        "default": "./build/sqlite.cjs"
+      },
+      "default": "./build/sqlite.mjs"
+    },
+    "./sheet": {
+      "import": {
+        "types": "./build/sheet.d.mts",
+        "default": "./build/sheet.mjs"
+      },
+      "require": {
+        "types": "./build/sheet.d.ts",
+        "default": "./build/sheet.cjs"
+      },
+      "default": "./build/sheet.mjs"
+    },
+    "./electron": {
+      "import": {
+        "types": "./build/electron.d.mts",
+        "default": "./build/electron.mjs"
+      },
+      "require": {
+        "types": "./build/electron.d.ts",
+        "default": "./build/electron.cjs"
+      },
+      "default": "./build/electron.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "node": [
+        "./build/node.d.ts"
+      ],
+      "sqlite": [
+        "./build/sqlite.d.ts"
+      ],
+      "sheet": [
+        "./build/sheet.d.ts"
+      ],
+      "electron": [
+        "./build/electron.d.ts"
+      ]
+    }
+  },
+  "sideEffects": false,
+  "files": [
+    "build",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "prettier": "@handijitcom/config/prettier",
+  "scripts": {
+    "build": "sh ./scripts/prod-build.sh",
+    "dev": "sh ./scripts/dev-build.sh",
+    "lint": "eslint . --max-warnings 0 && prettier --check .",
+    "format": "prettier --write .",
+    "architecture": "depcruise lib --config .dependency-cruiser.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run --coverage",
+    "size": "node ./scripts/report-size.mjs",
+    "bench": "node ./scripts/bench.mjs",
+    "verify:build": "node ./scripts/verify-build.mjs",
+    "lint:package": "publint && attw --pack .",
+    "test:smoke": "sh ./scripts/smoke-test.sh",
+    "verify": "npm run lint && npm run architecture && npm run typecheck && npm run test && npm run build && npm run verify:build && npm run size && npm run lint:package && npm run test:smoke",
+    "prepublishOnly": "npm run verify"
+  },
+  "keywords": [
+    "sqlite",
+    "node-sqlite",
+    "migrations",
+    "savepoint",
+    "integrity-check",
+    "wal",
+    "backup",
+    "restore",
+    "zip",
+    "xlsx",
+    "csv",
+    "spreadsheet",
+    "windows-1254",
+    "import",
+    "export",
+    "full-text-search",
+    "fts5",
+    "turkish",
+    "utility-process",
+    "electron",
+    "uuidv7",
+    "optimistic-locking",
+    "soft-delete",
+    "audit-log",
+    "hash-chain",
+    "field-encryption",
+    "three-way-merge",
+    "ipc",
+    "handijit"
+  ],
+  "peerDependencies": {
+    "@handijitcom/decimal": "^1.0.0",
+    "@handijitcom/tr": "^1.1.0"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@handijitcom/config": "^1.0.1",
+    "@handijitcom/decimal": "^1.0.0",
+    "@handijitcom/tr": "^1.1.0",
+    "@rollup/plugin-typescript": "^12.3.1",
+    "@types/node": "^24.9.0",
+    "@typescript/native": "npm:typescript@^7.0.2",
+    "@vitest/coverage-v8": "^5.1.0",
+    "dependency-cruiser": "^18.7.2",
+    "eslint": "^10.14.0",
+    "prettier": "^3.9.10",
+    "publint": "^0.3.25",
+    "rollup": "^4.68.2",
+    "rollup-plugin-dts": "^6.5.1",
+    "tslib": "^2.9.1",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "vitest": "^5.1.0"
+  }
+}

@@ -1,0 +1,153 @@
+import { DatabaseSync } from "node:sqlite";
+
+import { describe, expect, test } from "vitest";
+
+import {
+  COMMON_COLUMNS_SQL,
+  DATA_SCHEMA_STEPS,
+  hasTable,
+  liveUniqueIndexSql,
+  migrateDataTables,
+  moduleSchemaVersion,
+  savepointTransaction,
+  SEARCH_COLUMN_SQL,
+} from "../../lib/sqlite";
+
+const DATA_TABLE_NAMES = [
+  "data_company",
+  "data_node",
+  "data_journal",
+  "data_merge_map",
+  "data_tombstone",
+  "data_sample",
+  "data_sequence",
+  "data_legacy_map",
+  "data_import_profile",
+  "data_legacy_origin",
+];
+
+describe("COMMON_COLUMNS_SQL and SEARCH_COLUMN_SQL", () => {
+  test("should make the common columns with their checks and the search column", () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(`CREATE TABLE t (${COMMON_COLUMNS_SQL}, ${SEARCH_COLUMN_SQL})`);
+    const columns = db.prepare("PRAGMA table_info(t)").all() as {
+      name: string;
+      notnull: number;
+      dflt_value: string | null;
+    }[];
+    expect(columns.map((column) => column.name)).toEqual([
+      "id",
+      "version",
+      "created_at",
+      "updated_at",
+      "deleted_at",
+      "search",
+    ]);
+    expect(columns.find((column) => column.name === "search")).toMatchObject({
+      notnull: 1,
+      dflt_value: "''",
+    });
+    const insert = db.prepare(
+      "INSERT INTO t (id, version, created_at, updated_at) VALUES (?, ?, 'a', 'a')"
+    );
+    expect(() => insert.run("short", 1)).toThrow(/CHECK constraint/);
+    expect(() => insert.run("0".repeat(36), 0)).toThrow(/CHECK constraint/);
+    insert.run("0".repeat(36), 1);
+    expect(db.prepare("SELECT version, search FROM t").get()).toEqual({
+      version: 1,
+      search: "",
+    });
+  });
+});
+
+describe("liveUniqueIndexSql", () => {
+  test("should make a unique index over live rows only", () => {
+    const sql = liveUniqueIndexSql("t_code_idx", "t", ["code_key", "kind"]);
+    expect(sql).toBe(
+      "CREATE UNIQUE INDEX t_code_idx ON t (code_key, kind) WHERE deleted_at IS NULL"
+    );
+    const db = new DatabaseSync(":memory:");
+    db.exec(
+      "CREATE TABLE t (code_key TEXT, kind TEXT, deleted_at TEXT); " + sql
+    );
+    db.exec("INSERT INTO t VALUES ('A', 'x', 'gone'), ('A', 'x', NULL)");
+    expect(() => db.exec("INSERT INTO t VALUES ('A', 'x', NULL)")).toThrow(
+      /UNIQUE constraint/
+    );
+  });
+
+  test("should refuse no column and names that are not plain", () => {
+    expect(() => liveUniqueIndexSql("i", "t", [])).toThrow(
+      "liveUniqueIndexSql: name at least one column"
+    );
+    expect(() => liveUniqueIndexSql("I", "t", ["a"])).toThrow("index name");
+    expect(() => liveUniqueIndexSql("i", "t;", ["a"])).toThrow("table name");
+    expect(() => liveUniqueIndexSql("i", "t", ["a b"])).toThrow("column name");
+  });
+});
+
+describe("migrateDataTables", () => {
+  test("should make every data table at the latest version, and do nothing the second time", () => {
+    const db = new DatabaseSync(":memory:");
+    expect(migrateDataTables(db)).toEqual({
+      from: 0,
+      to: DATA_SCHEMA_STEPS.length,
+    });
+    for (const name of DATA_TABLE_NAMES) expect(hasTable(db, name)).toBe(true);
+    expect(moduleSchemaVersion(db, "data")).toBe(4);
+    expect(migrateDataTables(db)).toEqual({ from: 4, to: 4 });
+    const profile = (
+      db.prepare("PRAGMA table_info(data_import_profile)").all() as {
+        name: string;
+      }[]
+    ).map((column) => column.name);
+    expect(profile).toContain("watched_folder");
+  });
+
+  test("should bring an older file up step by step", () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(DATA_SCHEMA_STEPS[0] as string);
+    db.exec(
+      "CREATE TABLE data_schema (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); INSERT INTO data_schema VALUES (1, 1)"
+    );
+    expect(migrateDataTables(db)).toEqual({ from: 1, to: 4 });
+    expect(hasTable(db, "data_legacy_origin")).toBe(true);
+  });
+
+  test("should run in the host's transaction helper when given one", () => {
+    const db = new DatabaseSync(":memory:");
+    let calls = 0;
+    const host = savepointTransaction(db, "host");
+    migrateDataTables(db, {
+      transaction: (work) => {
+        calls += 1;
+        return host(work);
+      },
+    });
+    expect(calls).toBe(1);
+    expect(hasTable(db, "data_journal")).toBe(true);
+  });
+
+  test("should keep the constraints of the node, the journal and the company", () => {
+    const db = new DatabaseSync(":memory:");
+    migrateDataTables(db);
+    expect(() =>
+      db.exec(
+        `INSERT INTO data_node (node_id, created_at, origin) VALUES ('${"0".repeat(36)}', 'a', 'stolen')`
+      )
+    ).toThrow(/CHECK constraint/);
+    expect(() =>
+      db.exec(
+        "INSERT INTO data_journal (seq, at, actor_node_id, table_name, row_id, op, prev_hash, hash) VALUES (1, 'a', 'n', 't', 'r', 'drop', 'p', 'h')"
+      )
+    ).toThrow(/CHECK constraint/);
+    expect(() =>
+      db.exec(
+        `INSERT INTO data_company (id, created_at, updated_at, name, base_currency) VALUES ('${"0".repeat(36)}', 'a', 'a', 'X', 'EUR')`
+      )
+    ).toThrow(/CHECK constraint/);
+    expect(() =>
+      db.exec("INSERT INTO data_sequence (key, value) VALUES ('k', -1)")
+    ).toThrow(/CHECK constraint/);
+  });
+});

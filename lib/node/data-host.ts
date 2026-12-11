@@ -1,0 +1,741 @@
+import {
+  accessSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+
+import {
+  DATA_TEXTS,
+  DataError,
+  isServiceError,
+  toServiceFailure,
+} from "@handijitcom/data";
+import type {
+  DataHostApi,
+  DataManifest,
+  DataFailure,
+  DataReply,
+  DataRequest,
+  DataSnapshot,
+  DataTexts,
+} from "@handijitcom/data";
+import {
+  readSpreadsheetFile,
+  type ReadSpreadsheetOptions,
+} from "@handijitcom/data/sheet";
+
+import { copyInThread } from "./copy-in-thread";
+import {
+  checkIntegrity,
+  copyDatabaseTo,
+  openDatabase,
+  openReadOnlyDatabase,
+  relieveMemory,
+  schemaVersion,
+  type Database,
+  type Migration,
+} from "./database";
+import {
+  fileStamp,
+  flush,
+  hasNoRoom,
+  PRIVATE_FILE,
+  PRIVATE_FOLDER,
+  restrict,
+} from "./private-files";
+import { isCorruption, isDiskFull, isReadOnly } from "./sqlite-errors";
+
+/** What a program's engine gets when the data file opens. */
+type EngineContext = {
+  db: Database;
+  /** The host's clock. */
+  now: () => number;
+  /** The user the request being answered runs for (an audit log names them); null if none. */
+  actor: () => string | number | null;
+};
+
+/** A program's engine as the host drives it: its operations by channel. */
+type DataEngine = {
+  /** `op` requests: `ops[channel](input)`; what it returns is the answer. */
+  readonly ops: Readonly<Record<string, (input: unknown) => unknown>>;
+  /** Called before the database closes. */
+  close?: () => void;
+};
+
+/** The file names the host uses in the data folder (all derived from `database`). */
+type DataFileNames = {
+  /** The database file, such as `veri.db`. */
+  database: string;
+  /** Present while the database is open; left behind, the last session did not close. */
+  openMarker: string;
+  /**
+   * Written once SQLite finds the database damaged; while it is there the file counts as
+   * damaged at every start, whatever its size, until a restore or a reset replaces it.
+   */
+  damageMarker: string;
+  /** A restore's file while it is copied in. */
+  incomingPartial: string;
+  /** A restore's file once whole, waiting to take the database's place. */
+  incoming: string;
+  /** The word in a damaged file's new name: `veri.db.bozuk-<time>`. */
+  damagedTag: string;
+  /** The word in the name of a file a restore replaced without a safety backup. */
+  previousTag: string;
+  /** The copy taken in the backup folder before a migration changes the file. */
+  migrationBackup: (from: number, to: number, stamp: string) => string;
+};
+
+/** Options of `createDataHost`. */
+type DataHostOptions<S extends object> = {
+  /** The database file's name in the data folder (`veri.db`). */
+  databaseFile: string;
+  migrations: readonly Migration[];
+  /** Makes the program's engine over an open database. */
+  createEngine: (context: EngineContext) => DataEngine;
+  /** What the manifest says about the data (counts, last activity); read from any copy too. */
+  summarize: (db: Database) => S;
+  /** The summary of a damaged file (it cannot be read). */
+  emptySummary: S;
+  /** The attachment file names the data refers to; unsafe names are dropped. */
+  attachments?: (db: Database) => readonly string[];
+  /** Which attachment names are safe to read and write. Default `isSafeAttachmentName`. */
+  isSafeAttachment?: (name: string) => boolean;
+  /**
+   * Checks run on a candidate database (a backup being restored), each opened and migrated on
+   * its own connection: `probe` requests call them by name.
+   */
+  probes?: Readonly<
+    Record<string, (db: Database, input: unknown, now: () => number) => unknown>
+  >;
+  /** Once the file opened sound (lots past their date to quarantine, say). */
+  onOpen?: (engine: DataEngine, db: Database) => void;
+  /**
+   * Around a restore: `capture` reads what must survive it from the data being replaced (what
+   * already went out to a provider), `apply` writes it into the restored data. `captured` is
+   * undefined when the replaced data could not be read (a damaged file).
+   */
+  restore?: {
+    capture: (db: Database) => unknown;
+    apply: (db: Database, captured: unknown, at: number) => void;
+  };
+  files?: Partial<Omit<DataFileNames, "database">>;
+  /** A file up to this size is checked at every start. Default 128 MB. */
+  quickCheckMaxBytes?: number;
+  /** After a session that did not close, files up to this size are checked. Default 1 GB. */
+  crashCheckMaxBytes?: number;
+  /** Limits and texts of `read-sheet`. */
+  readSheet?: ReadSpreadsheetOptions;
+  /** The clock; `Date.now()` by default. */
+  now?: () => number;
+  texts?: Partial<DataTexts["host"]>;
+};
+
+/** The data process's state and its answer to each request. */
+type DataHost = DataHostApi & {
+  /** Whether the database is open (sound and initialised). */
+  isOpen: () => boolean;
+  /** The engine's channels. */
+  channels: () => string[];
+  /** The file names in use. */
+  files: DataFileNames;
+};
+
+/**
+ * A file up to this size is checked (`PRAGMA quick_check`) at every start; a larger one only
+ * after a session that did not close, so that a large database still opens in time. Damage the
+ * check does not reach is caught when a query meets it.
+ */
+export const QUICK_CHECK_MAX_BYTES = 128 * 1024 * 1024;
+/**
+ * After a session that did not close, files up to this size are checked too. A larger one is
+ * not (the check reads every page: ~12 s at 2 GB); its committed work is safe in the WAL, and
+ * damage is caught when a query meets it.
+ */
+export const CRASH_CHECK_MAX_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * An attachment's file name as a program writes it: a content hash and an extension. Anything
+ * else (a path, `..`) is never read or written: a crafted database or backup must not reach
+ * files outside the attachments folder.
+ */
+export const SAFE_ATTACHMENT_NAME = /^[a-z0-9-]+\.(jpg|jpeg|png|webp|pdf)$/;
+export const isSafeAttachmentName = (name: string): boolean =>
+  SAFE_ATTACHMENT_NAME.test(name);
+
+/** The default file names: Turkish, as the program that the host came from wrote them. */
+export const dataFileNames = (
+  database: string,
+  overrides: Partial<Omit<DataFileNames, "database">> = {}
+): DataFileNames => ({
+  database,
+  openMarker: `${database}.acik`,
+  damageMarker: `${database}.hasarli`,
+  incomingPartial: `${database}.gelen-yarim`,
+  incoming: `${database}.gelen`,
+  damagedTag: "bozuk",
+  previousTag: "onceki",
+  migrationBackup: (from, to, stamp) =>
+    `surum-${String(from)}-${String(to)}-oncesi-${stamp}.db`,
+  ...overrides,
+});
+
+/**
+ * A manifest with `schemaVersion` first, the summary's keys in their order, and `health` last:
+ * the key order a program's 1.x backups wrote into their `manifest.json` before the package,
+ * so a backup's manifest stays the same text. The version and health always win over
+ * a summary key of the same name.
+ */
+const manifestWith = <S extends object>(
+  summary: S,
+  version: number,
+  health: "ok" | "corrupt"
+): DataManifest<S> =>
+  Object.assign({ schemaVersion: version }, summary, {
+    schemaVersion: version,
+    health,
+  });
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/**
+ * The data process's state and its answer to each request, apart from the process entry (see
+ * `serveDataProcess` in "@handijitcom/data/electron") so that tests drive it without Electron.
+ * The program supplies its migrations and engine; the host owns the file: opening and checking
+ * it, the open marker, copies for backups, a restore that a crash at any moment leaves either
+ * old or new, setting a damaged file aside, and answers that carry no path or SQL.
+ */
+export const createDataHost = <S extends object>({
+  databaseFile,
+  migrations,
+  createEngine,
+  summarize,
+  emptySummary,
+  attachments = () => [],
+  isSafeAttachment = isSafeAttachmentName,
+  probes = {},
+  onOpen,
+  restore,
+  files: fileOverrides,
+  quickCheckMaxBytes = QUICK_CHECK_MAX_BYTES,
+  crashCheckMaxBytes = CRASH_CHECK_MAX_BYTES,
+  readSheet = {},
+  now = () => Date.now(),
+  texts: customTexts = {},
+}: DataHostOptions<S>): DataHost => {
+  const texts = { ...DATA_TEXTS.host, ...customTexts };
+  const names = dataFileNames(databaseFile, fileOverrides);
+  let db: Database | null = null;
+  let engine: DataEngine | null = null;
+  let dataDirectory = "";
+  let backupDirectory = "";
+  /** Why the data file cannot be used, once SQLite found it damaged; null while it is sound. */
+  let corruption: string | null = null;
+  /**
+   * Why the last open failed for another reason (a file from a newer program, a folder that
+   * may not be written): every request that needs the data answers it again, so a screen asked
+   * later learns the same typed reason instead of "not initialised".
+   */
+  let openFailure: { message: string; code?: string } | null = null;
+  /** The user the request being answered runs for. */
+  let actor: string | number | null = null;
+
+  const file = (name: string): string => join(dataDirectory, name);
+  const notInitialised = (): DataError =>
+    openFailure === null
+      ? new DataError(texts.notInitialised, "NOT_INITIALISED")
+      : new DataError(openFailure.message, openFailure.code);
+  const damagedBackup = (): DataError =>
+    new DataError(texts.damagedBackup, "DAMAGED_BACKUP");
+
+  const safeAttachments = (source: Database): string[] =>
+    attachments(source).filter(isSafeAttachment);
+
+  /** A restore that a crash interrupted: finished if its file was whole, else dropped. */
+  const settleRestore = (): void => {
+    rmSync(file(names.incomingPartial), { force: true });
+    if (!existsSync(file(names.incoming))) return;
+    if (existsSync(file(names.database)))
+      rmSync(file(names.incoming), { force: true });
+    else renameSync(file(names.incoming), file(names.database));
+  };
+
+  /**
+   * The file is damaged: nothing more is written to it, and the damage marker keeps it known as
+   * damaged across starts (a file too large for the start-up check would otherwise open again
+   * until a query met the damage). The marker is best effort: a folder that cannot take it
+   * still answers as damaged in this session.
+   */
+  const markCorrupt = (reason: string): void => {
+    corruption = reason;
+    db?.close();
+    db = null;
+    engine = null;
+    try {
+      writeFileSync(file(names.damageMarker), reason);
+    } catch {
+      // A folder that may not be written: the damage is still known for this session.
+    }
+  };
+
+  /**
+   * The data folder and the file must be writable before SQLite opens them: SQLite opens a
+   * read-only file read-only without a word, and the first write would fail much later.
+   */
+  const assertWritable = (path: string): void => {
+    accessSync(dataDirectory, constants.W_OK);
+    if (existsSync(path)) accessSync(path, constants.R_OK | constants.W_OK);
+  };
+
+  /** The copy before a migration; a copy cut short leaves nothing of itself behind. */
+  const backUpBeforeMigrate = (
+    from: number,
+    to: number,
+    current: Database
+  ): void => {
+    mkdirSync(backupDirectory, { recursive: true, mode: PRIVATE_FOLDER });
+    const copy = join(
+      backupDirectory,
+      names.migrationBackup(from, to, fileStamp(now()))
+    );
+    const leftovers = [copy, `${copy}-journal`];
+    // A copy an earlier start left with the same name would make VACUUM INTO refuse.
+    for (const leftover of leftovers) rmSync(leftover, { force: true });
+    try {
+      copyDatabaseTo(current, copy);
+    } catch (error) {
+      for (const leftover of leftovers) rmSync(leftover, { force: true });
+      if (
+        isDiskFull(error) ||
+        hasNoRoom(backupDirectory, statSync(current.path).size)
+      )
+        throw new DataError(texts.migrationDiskFull, "DISK_FULL");
+      throw error;
+    }
+    restrict(copy, PRIVATE_FILE);
+  };
+
+  const open = (): void => {
+    // The data is the business's own: only this user of the computer may read the folder.
+    mkdirSync(dataDirectory, { recursive: true, mode: PRIVATE_FOLDER });
+    restrict(dataDirectory, PRIVATE_FOLDER);
+    const path = file(names.database);
+    assertWritable(path);
+    settleRestore();
+    if (existsSync(file(names.damageMarker))) {
+      if (existsSync(path)) {
+        corruption = texts.corrupt;
+        return;
+      }
+      // The damaged file is gone (moved away by hand): a new one starts sound.
+      rmSync(file(names.damageMarker), { force: true });
+    }
+    const wasLeftOpen = existsSync(file(names.openMarker));
+    let opened: Database;
+    try {
+      opened = openDatabase({
+        path,
+        migrations,
+        // A schema change is the riskiest write a program makes: keep the data it starts
+        // from, as one consistent copy (what sits in the WAL included).
+        beforeMigrate: backUpBeforeMigrate,
+      });
+      const size = statSync(path).size;
+      if (
+        size <= quickCheckMaxBytes ||
+        (wasLeftOpen && size <= crashCheckMaxBytes)
+      ) {
+        const problems = checkIntegrity(opened);
+        if (problems.length > 0) {
+          opened.close();
+          markCorrupt(problems.slice(0, 3).join("; "));
+          return;
+        }
+      }
+    } catch (error) {
+      if (!isCorruption(error)) throw error;
+      markCorrupt(messageOf(error));
+      return;
+    }
+    db = opened;
+    corruption = null;
+    try {
+      engine = createEngine({ db: opened, now, actor: () => actor });
+      onOpen?.(engine, opened);
+    } catch (error) {
+      // Damage the program's first queries meet (a file too large to be checked at start).
+      if (isCorruption(error)) {
+        markCorrupt(messageOf(error));
+        return;
+      }
+      // Any other failure of the program's start: the file is not left open behind an answer
+      // that says the start failed.
+      close();
+      throw error;
+    }
+    restrict(path, PRIVATE_FILE);
+    writeFileSync(file(names.openMarker), String(process.pid));
+  };
+
+  /** Opens the file and remembers why an open failed, for the requests that come after. */
+  const openOrRemember = (): void => {
+    openFailure = null;
+    try {
+      open();
+    } catch (error) {
+      openFailure = failureOf(error);
+      throw error;
+    }
+  };
+
+  const close = (): void => {
+    const current = db;
+    if (current === null) return;
+    engine?.close?.();
+    current.close();
+    db = null;
+    engine = null;
+    rmSync(file(names.openMarker), { force: true });
+  };
+
+  const requireDb = (): { db: Database; engine: DataEngine } => {
+    if (corruption !== null) throw new DataError(texts.corrupt, "DATA_CORRUPT");
+    if (db === null || engine === null) throw notInitialised();
+    return { db, engine };
+  };
+
+  const removeDatabaseFiles = (): void => {
+    for (const suffix of ["", "-wal", "-shm"])
+      rmSync(file(`${names.database}${suffix}`), { force: true });
+  };
+
+  /** Keeps a damaged file (renamed) instead of deleting it: a specialist may still read it. */
+  const setAsideDamaged = (): void => {
+    const stamp = fileStamp(now());
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const name = `${names.database}${suffix}`;
+      if (existsSync(file(name)))
+        renameSync(file(name), file(`${name}.${names.damagedTag}-${stamp}`));
+    }
+    rmSync(file(names.openMarker), { force: true });
+    rmSync(file(names.damageMarker), { force: true });
+  };
+
+  /**
+   * Opens a candidate file (a backup's database) on its own connection. Its damage is the
+   * backup's, never the data file's, so it is reported as such.
+   */
+  const probeCandidate = <T>(path: string, work: (probe: Database) => T): T => {
+    let probe: Database;
+    try {
+      probe = openDatabase({ path, migrations });
+    } catch (error) {
+      if (isCorruption(error)) throw damagedBackup();
+      throw error;
+    }
+    try {
+      return work(probe);
+    } catch (error) {
+      if (isCorruption(error)) throw damagedBackup();
+      throw error;
+    } finally {
+      probe.close();
+    }
+  };
+
+  /**
+   * Puts the database at `source` in place of the data file so that a crash at any moment
+   * leaves either the old file or the new one: the copy is made beside it, synced, and renamed
+   * over.
+   */
+  const replaceWith = (source: string, keepPrevious: boolean): void => {
+    // The candidate is checked whole (every page and index) on its own before it replaces
+    // anything: a backup with damaged pages opens fine and would replace sound data.
+    probeCandidate(source, (probe) => {
+      if (checkIntegrity(probe, true).length > 0) throw damagedBackup();
+    });
+    let captured: unknown;
+    try {
+      captured =
+        db === null || restore === undefined ? undefined : restore.capture(db);
+    } catch (error) {
+      // The data being replaced is damaged where the capture reads: it is set aside below.
+      if (!isCorruption(error)) throw error;
+      markCorrupt(messageOf(error));
+    }
+    rmSync(file(names.incomingPartial), { force: true });
+    copyFileSync(source, file(names.incomingPartial));
+    flush(file(names.incomingPartial));
+    renameSync(file(names.incomingPartial), file(names.incoming));
+    const wasDamaged = corruption !== null;
+    // Closing checkpoints the write-ahead log into the file and removes it.
+    close();
+    if (wasDamaged) setAsideDamaged();
+    else {
+      for (const suffix of ["-wal", "-shm"])
+        rmSync(file(`${names.database}${suffix}`), { force: true });
+      // No safety copy could be taken before the restore: the replaced file stays beside it.
+      if (keepPrevious && existsSync(file(names.database)))
+        renameSync(
+          file(names.database),
+          file(`${names.database}.${names.previousTag}-${fileStamp(now())}`)
+        );
+    }
+    renameSync(file(names.incoming), file(names.database));
+    flush(dataDirectory);
+    corruption = null;
+    openOrRemember();
+    if (db !== null && restore !== undefined)
+      restore.apply(db, captured, now());
+  };
+
+  const manifestOf = (source: Database): DataManifest<S> =>
+    manifestWith(summarize(source), schemaVersion(source), "ok");
+
+  const corruptManifest = (): DataManifest<S> =>
+    manifestWith(emptySummary, 0, "corrupt");
+
+  /** The data's manifest; damage the summary meets makes it the damaged file's manifest. */
+  const manifest = (): DataManifest<S> => {
+    if (corruption !== null) return corruptManifest();
+    if (db === null) throw notInitialised();
+    try {
+      return manifestOf(db);
+    } catch (error) {
+      if (!isCorruption(error)) throw error;
+      markCorrupt(messageOf(error));
+      return corruptManifest();
+    }
+  };
+
+  /** The manifest and the attachments of a database file, read from that file (a copy). */
+  const snapshotOf = (path: string): DataSnapshot<S> => {
+    const copy = openReadOnlyDatabase(path);
+    try {
+      return { manifest: manifestOf(copy), attachments: safeAttachments(copy) };
+    } finally {
+      copy.close();
+    }
+  };
+
+  /**
+   * A copy's target folder that may not be written is named as such: SQLite would only say it
+   * is "unable to open" the file. Anything else (a folder that is gone) is left to SQLite.
+   */
+  const assertCanWriteIn = (folder: string): void => {
+    try {
+      accessSync(folder, constants.W_OK);
+    } catch (error) {
+      if (isReadOnly(error)) throw error;
+    }
+  };
+
+  /** Why a backup's copy failed: the target's disk is full or its folder may not be written. */
+  const copyFailure = (
+    error: unknown,
+    target: string,
+    source: string
+  ): unknown => {
+    if (isDiskFull(error) || hasNoRoom(dirname(target), statSync(source).size))
+      return new DataError(texts.backupDiskFull, "DISK_FULL");
+    if (isReadOnly(error))
+      return new DataError(texts.backupReadOnly, "READ_ONLY");
+    return error;
+  };
+
+  const handle = (request: DataRequest): unknown => {
+    switch (request.type) {
+      case "init":
+        close();
+        corruption = null;
+        dataDirectory = request.dataDirectory;
+        backupDirectory = request.backupDirectory;
+        openOrRemember();
+        return manifest();
+      case "op": {
+        const { engine: current } = requireDb();
+        // Own channels only: "constructor" or "toString" must not reach the prototype.
+        if (!Object.hasOwn(current.ops, request.channel))
+          throw new DataError(
+            `Unknown channel ${request.channel}`,
+            "UNKNOWN_CHANNEL"
+          );
+        return (current.ops[request.channel] as (input: unknown) => unknown)(
+          request.input
+        );
+      }
+      case "probe": {
+        if (!Object.hasOwn(probes, request.name))
+          throw new DataError(`Unknown probe ${request.name}`, "UNKNOWN_PROBE");
+        const probe = probes[request.name] as NonNullable<
+          DataHostOptions<S>["probes"]
+        >[string];
+        // The candidate is a copy of the backup's database: opening it may bring it up to date.
+        return probeCandidate(request.path, (candidate) =>
+          probe(candidate, request.input, now)
+        );
+      }
+      case "copy-to": {
+        const { db: current } = requireDb();
+        rmSync(request.path, { force: true });
+        try {
+          assertCanWriteIn(dirname(request.path));
+          copyDatabaseTo(current, request.path);
+        } catch (error) {
+          // A copy cut short (a full disk) is not a backup: nothing of it stays.
+          rmSync(request.path, { force: true });
+          throw copyFailure(error, request.path, current.path);
+        }
+        restrict(request.path, PRIVATE_FILE);
+        // The manifest and the attachment list are read from the copy itself: one snapshot.
+        return snapshotOf(request.path);
+      }
+      case "replace-with":
+        replaceWith(request.path, request.keepPrevious === true);
+        return manifest();
+      case "reset":
+        close();
+        if (corruption !== null) setAsideDamaged();
+        else removeDatabaseFiles();
+        corruption = null;
+        openOrRemember();
+        return manifest();
+      case "read-sheet":
+        return readSpreadsheetFile(request.path, {
+          ...readSheet,
+          ...(request.maxBytes === undefined
+            ? {}
+            : { maxBytes: request.maxBytes }),
+          ...(request.maxRows === undefined
+            ? {}
+            : { maxRows: request.maxRows }),
+        });
+      case "attachments":
+        return db === null ? [] : safeAttachments(db);
+      case "manifest":
+        return manifest();
+      case "close":
+        close();
+        return true;
+    }
+  };
+
+  /**
+   * A failure as the program may show it: a sentence for the user and a code, never a path or
+   * SQL. Damage met in use also closes the file (see `markCorrupt`).
+   */
+  const failureOf = (error: unknown): DataFailure => {
+    if (isDiskFull(error))
+      return { message: texts.diskFull, code: "DISK_FULL" };
+    if (isCorruption(error)) {
+      // Damage met in use: nothing more is written to the file.
+      markCorrupt(messageOf(error));
+      return { message: texts.corrupt, code: "DATA_CORRUPT" };
+    }
+    if (isReadOnly(error))
+      return { message: texts.readOnly, code: "READ_ONLY" };
+    const code =
+      error instanceof Error &&
+      "code" in error &&
+      typeof error.code === "string"
+        ? error.code
+        : undefined;
+    // The schema error's own message is for developers (it names versions).
+    if (code === "SCHEMA_TOO_NEW") return { message: texts.schemaTooNew, code };
+    const message = messageOf(error);
+    if (isServiceError(error)) {
+      // A package's refusal keeps its class name, fields and details across the port; the
+      // host's own DataErrors stay a sentence and a code, as before.
+      const failure = toServiceFailure(error);
+      return {
+        message,
+        code: failure.code,
+        ...(failure.name === "DataError" ? {} : { name: failure.name }),
+        ...(failure.fields.length === 0 ? {} : { fields: failure.fields }),
+        ...(Object.keys(failure.details).length === 0
+          ? {}
+          : { details: failure.details }),
+      };
+    }
+    return code === undefined ? { message } : { message, code };
+  };
+
+  const failed = (id: number, error: unknown): DataReply => ({
+    id,
+    ok: false,
+    error: failureOf(error),
+  });
+
+  const answer = (id: number, request: DataRequest): DataReply => {
+    try {
+      actor = request.type === "op" ? (request.actorId ?? null) : null;
+      return { id, ok: true, result: handle(request) };
+    } catch (error) {
+      return failed(id, error);
+    } finally {
+      actor = null;
+    }
+  };
+
+  const answerCopy = async (
+    id: number,
+    request: Extract<DataRequest, { type: "copy-to" }>
+  ): Promise<DataReply> => {
+    const current = db;
+    // Not open (a damaged file is closed too): the plain answer says why.
+    if (current === null) return answer(id, request);
+    rmSync(request.path, { force: true });
+    try {
+      assertCanWriteIn(dirname(request.path));
+      await copyInThread(current.path, request.path);
+    } catch (error) {
+      // A copy cut short (a full disk) is not a backup: nothing of it stays.
+      rmSync(request.path, { force: true });
+      return failed(id, copyFailure(error, request.path, current.path));
+    }
+    try {
+      restrict(request.path, PRIVATE_FILE);
+      // The manifest and the attachment list are read from the copy itself: one snapshot.
+      return { id, ok: true, result: snapshotOf(request.path) };
+    } catch (error) {
+      return failed(id, error);
+    }
+  };
+
+  return {
+    answer,
+    answerCopy,
+    close,
+    rest: () => {
+      if (db !== null) relieveMemory(db);
+      // A full collection that also gives the heap's free pages back (`--expose-gc`).
+      (
+        globalThis as {
+          gc?: (options: {
+            type: "major";
+            execution: "sync";
+            flavor: "last-resort";
+          }) => void;
+        }
+      ).gc?.({ type: "major", execution: "sync", flavor: "last-resort" });
+    },
+    isOpen: () => db !== null,
+    channels: () => Object.keys(requireDb().engine.ops),
+    files: names,
+  };
+};
+
+export type {
+  DataEngine,
+  DataFileNames,
+  DataHost,
+  DataHostOptions,
+  EngineContext,
+};

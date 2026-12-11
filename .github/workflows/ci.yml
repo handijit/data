@@ -1,0 +1,47 @@
+# Han Dijit standard CI for @handijitcom packages, with the Node matrix of NPM_PACKAGE.md section 14.
+name: CI
+
+# Every pull request and every push to a branch other than master (NPM_PACKAGE.md section 14).
+# A push to master is gated by `publish.yml`, which runs the same commands before anything reaches
+# the registry; running both there would verify everything twice.
+on:
+  pull_request:
+  push:
+    branches-ignore: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A newer push to the same branch or pull request supersedes the run in progress.
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The engines floor (package.json) and the current Active LTS.
+        node-version: ["24", "26"]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      # Dependency lifecycle scripts are an arbitrary-code-execution path during install.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # Lint (with Prettier), typecheck, tests with coverage, build, build checks, size budgets,
+      # publint, attw, and the smoke test that installs the packed tarball and loads every entry
+      # by its published name, as an ES module and as CommonJS.
+      - name: Verify
+        run: npm run verify

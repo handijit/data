@@ -1,0 +1,20 @@
+{
+  "extends": "@handijitcom/config/tsconfig/library.json",
+  "compilerOptions": {
+    // Node 24 (the engines floor) and Electron's utility process run ES2023 natively; nothing to
+    // downlevel.
+    "target": "ES2023",
+    // No DOM: the pure entry runs in a page too, but it uses only the language and Web Crypto,
+    // which @types/node declares; a browser-only API is a type error.
+    "lib": ["ES2023"],
+    // The Node entries use node:sqlite, node:fs and node:crypto; the pure and Electron entries
+    // are kept off Node by ESLint, dependency-cruiser and scripts/verify-build.mjs.
+    "types": ["node"],
+    // One entry reaches another by the published name (section 21), never by a relative path;
+    // in the source tree that name points at the entry's barrel. The build keeps it external.
+    "paths": {
+      "@handijitcom/data": ["./lib/index.ts"],
+      "@handijitcom/data/*": ["./lib/*.ts"]
+    }
+  }
+}

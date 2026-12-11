@@ -1,0 +1,163 @@
+import type { SqlConnection, Transaction } from "./connection";
+import { identifier } from "./connection";
+import { migrateModule } from "./migrate-module";
+
+/**
+ * The common columns of a `main`, `ledger`, `document` or `package` table (data contract
+ * §2.1, §2.2), to open its `CREATE TABLE` with:
+ *
+ * ```sql
+ * CREATE TABLE party_account (
+ *   ${COMMON_COLUMNS_SQL},
+ *   contact_id TEXT NOT NULL REFERENCES party_contact (id),
+ *   …
+ * );
+ * ```
+ */
+export const COMMON_COLUMNS_SQL = `id TEXT PRIMARY KEY CHECK (length(id) = 36),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT`;
+
+/** The `search` column of a table with search fields (data contract §8.1). */
+export const SEARCH_COLUMN_SQL = "search TEXT NOT NULL DEFAULT ''";
+
+/**
+ * A unique index over live rows only (data contract §8.4, §9.1): a deleted record's code can be
+ * used again. `liveUniqueIndexSql("party_account_code_idx", "party_account", ["code_key"])`.
+ */
+export const liveUniqueIndexSql = (
+  index: string,
+  table: string,
+  columns: readonly string[]
+): string => {
+  if (columns.length === 0)
+    throw new TypeError("liveUniqueIndexSql: name at least one column");
+  return `CREATE UNIQUE INDEX ${identifier(index, "index name")} ON ${identifier(table, "table name")} (${columns
+    .map((column) => identifier(column, "column name"))
+    .join(", ")}) WHERE deleted_at IS NULL`;
+};
+
+const V1 = `
+CREATE TABLE data_company (
+  ${COMMON_COLUMNS_SQL},
+  name TEXT NOT NULL,
+  legal_name TEXT,
+  tax_office TEXT,
+  tax_number TEXT,
+  address TEXT,
+  phone TEXT,
+  email TEXT,
+  logo_document_id TEXT,
+  time_zone TEXT NOT NULL DEFAULT 'Europe/Istanbul',
+  base_currency TEXT NOT NULL DEFAULT 'TRY' CHECK (base_currency = 'TRY')
+);
+CREATE TABLE data_node (
+  node_id TEXT PRIMARY KEY CHECK (length(node_id) = 36),
+  created_at TEXT NOT NULL,
+  origin TEXT NOT NULL CHECK (origin IN ('new', 'restored', 'moved', 'branch_copy')),
+  restored_from_backup TEXT,
+  number_prefix TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE data_journal (
+  seq INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  actor_user_id TEXT,
+  actor_node_id TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  row_id TEXT NOT NULL,
+  op TEXT NOT NULL CHECK (op IN ('insert', 'update', 'delete', 'restore', 'purge', 'event')),
+  version INTEGER,
+  changes TEXT NOT NULL DEFAULT '{}',
+  reason TEXT,
+  prev_hash TEXT NOT NULL,
+  hash TEXT NOT NULL
+);
+CREATE INDEX data_journal_row_idx ON data_journal (table_name, row_id, seq);
+CREATE TABLE data_merge_map (
+  ${COMMON_COLUMNS_SQL},
+  table_name TEXT NOT NULL,
+  old_id TEXT NOT NULL,
+  new_id TEXT NOT NULL
+);
+CREATE INDEX data_merge_map_old_idx ON data_merge_map (table_name, old_id);
+CREATE TABLE data_tombstone (
+  ${COMMON_COLUMNS_SQL},
+  table_name TEXT NOT NULL,
+  row_id TEXT NOT NULL,
+  purged_at TEXT NOT NULL
+);
+CREATE INDEX data_tombstone_row_idx ON data_tombstone (table_name, row_id);
+CREATE TABLE data_sample (
+  table_name TEXT NOT NULL,
+  row_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (table_name, row_id)
+) WITHOUT ROWID;
+CREATE TABLE data_sequence (
+  key TEXT PRIMARY KEY,
+  value INTEGER NOT NULL CHECK (value >= 0)
+) WITHOUT ROWID;
+CREATE TABLE data_legacy_map (
+  table_name TEXT NOT NULL,
+  old_id INTEGER NOT NULL,
+  new_id TEXT NOT NULL CHECK (length(new_id) = 36),
+  PRIMARY KEY (table_name, old_id)
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX data_legacy_map_new_idx ON data_legacy_map (new_id);
+`;
+
+// 0.5.0: the saved import formats (catalog §6 data row, "kayıtlı biçim profili").
+const V2 = `
+CREATE TABLE data_import_profile (
+  ${COMMON_COLUMNS_SQL},
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL,
+  settings TEXT NOT NULL
+);
+CREATE UNIQUE INDEX data_import_profile_name_idx ON data_import_profile (kind, name_key) WHERE deleted_at IS NULL;
+`;
+
+// 0.9.0: the origin of a file moved from 1.x (data contract §10.2 item 1): one row, so an old
+// 1.x backup or a branch copy maps onto the same ids.
+const V3 = `
+CREATE TABLE data_legacy_origin (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  company_id TEXT NOT NULL CHECK (length(company_id) = 36),
+  oldest_at TEXT NOT NULL,
+  first_depot_at TEXT NOT NULL,
+  stable INTEGER NOT NULL CHECK (stable IN (0, 1)),
+  source_program TEXT NOT NULL,
+  source_version TEXT NOT NULL,
+  recorded_at TEXT NOT NULL
+);
+`;
+
+// 0.9.2: the folder an installation watches for a saved import format (bookkeeping engine
+// `imports.watchFolder.set`); a local column (data contract §2.6), so it is never synced.
+const V4 = `
+ALTER TABLE data_import_profile ADD COLUMN watched_folder TEXT;
+`;
+
+/** The steps of `@handijitcom/data`'s own tables (`DATA_TABLES`), for `migrateModule`. */
+export const DATA_SCHEMA_STEPS: readonly string[] = [V1, V2, V3, V4];
+
+/**
+ * Makes or brings up `@handijitcom/data`'s own tables (`data_company`, `data_node`,
+ * `data_journal`, `data_merge_map`, `data_tombstone`, `data_sample`, `data_sequence`,
+ * `data_legacy_map`, `data_import_profile`, `data_legacy_origin`; version in `data_schema`). The first module migration of a program's
+ * chain: every other package's store writes the journal.
+ */
+export const migrateDataTables = (
+  db: SqlConnection,
+  options: { transaction?: Transaction } = {}
+): { from: number; to: number } =>
+  migrateModule(db, {
+    name: "data",
+    steps: DATA_SCHEMA_STEPS,
+    ...(options.transaction === undefined
+      ? {}
+      : { transaction: options.transaction }),
+  });
