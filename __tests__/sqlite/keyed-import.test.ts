@@ -2,14 +2,9 @@ import { describe, expect, test } from "vitest";
 
 import { DATA_TEXTS, defineTable, newId } from "../../lib/index";
 import type { Row, TableDefinition } from "../../lib/index";
-import {
-  applyKeyedRows,
-  createStore,
-  isEncryptedValue,
-  undoKeyedEntry,
-} from "../../lib/sqlite";
-import type { KeyedUndoEntry, Store } from "../../lib/sqlite";
-import { ITEM, MOVE, openShop, TAG } from "../support/sqlite-fixtures";
+import { applyKeyedRows, createStore, undoKeyedEntry } from "../../lib/sqlite";
+import type { KeyedUndoEntry } from "../../lib/sqlite";
+import { ITEM, MOVE, openShop } from "../support/sqlite-fixtures";
 
 type Keyed = Row & { readonly id: string; readonly version: number };
 
@@ -26,9 +21,6 @@ const setup = () => {
     });
   return { ...opened, items, add };
 };
-
-/** A store that answers like createStore's but was made elsewhere: it has no sealer. */
-const foreign = (store: Store<Keyed>): Store<Keyed> => ({ ...store });
 
 describe("applyKeyedRows: preview", () => {
   test("should report what each row would do without writing", () => {
@@ -109,12 +101,8 @@ describe("applyKeyedRows: apply and undo", () => {
       recordId: a.id,
       action: "update",
       version: 2,
-      sealed: ["pin"],
     });
-    expect(updated.previous?.name).toBe("Kalem A");
-    // The previous sensitive value is kept sealed, never in plain.
-    expect(isEncryptedValue(updated.previous?.pin)).toBe(true);
-    expect(JSON.stringify(undo)).not.toContain("1111");
+    expect(updated.previous).toEqual({ name: "Kalem A", pin: "1111" });
     expect(created).toEqual({
       id: 2,
       table: "shop_item",
@@ -136,7 +124,7 @@ describe("applyKeyedRows: apply and undo", () => {
     });
   });
 
-  test("should keep a previous value of null sealed as null and open it again", () => {
+  test("should keep a previous value of null and write it back", () => {
     const { items, add } = setup();
     const a = add("A");
     const { undo } = applyKeyedRows(items, {
@@ -175,25 +163,7 @@ describe("applyKeyedRows: apply and undo", () => {
     expect(items.require(a.id).name).toBe("Elle");
   });
 
-  test("should undo an update without sealed values through any store", () => {
-    const { items, add } = setup();
-    const a = add("A");
-    const { undo } = applyKeyedRows(items, {
-      key: "code_key",
-      apply: true,
-      rows: [{ code_key: "A", name: "B" }],
-    });
-    expect(undo[0]).not.toHaveProperty("sealed");
-    expect(
-      undoKeyedEntry(foreign(items), {
-        ...(undo[0] as KeyedUndoEntry),
-        sealed: [],
-      })
-    ).toEqual({ done: 1, skipped: [] });
-    expect(items.require(a.id).name).toBe("Kalem A");
-  });
-
-  test("should refuse a step of another table and sealed values a store cannot open", () => {
+  test("should refuse a step of another table", () => {
     const { items, add } = setup();
     const a = add("A", { pin: "1" });
     const { undo } = applyKeyedRows(items, {
@@ -204,9 +174,6 @@ describe("applyKeyedRows: apply and undo", () => {
     const step = undo[0] as KeyedUndoEntry;
     expect(() => undoKeyedEntry(items, { ...step, table: "shop_tag" })).toThrow(
       "undoKeyedEntry: the step is for shop_tag, not shop_item"
-    );
-    expect(() => undoKeyedEntry(foreign(items), step)).toThrow(
-      "undoKeyedEntry: the step holds sealed values and the store cannot open them; use a store createStore made"
     );
     expect(items.require(a.id).pin).toBe("2");
   });
@@ -365,10 +332,6 @@ describe("applyKeyedRows: options", () => {
         "applyKeyedRows: constructor is not a column of shop_item",
       ],
       [
-        { key: "pin", rows: [], apply: false },
-        "applyKeyedRows: pin is encrypted and cannot find a record",
-      ],
-      [
         { key: "code_key", rows: [{ code_key: "A", price: 1 }], apply: false },
         "applyKeyedRows: price is not a column of shop_item",
       ],
@@ -387,14 +350,6 @@ describe("applyKeyedRows: options", () => {
           apply: false,
         },
         "applyKeyedRows: photo is a blob column; a keyed import does not write it",
-      ],
-      [
-        {
-          key: "code_key",
-          rows: [{ code_key: "A", pin_digest: "x" }],
-          apply: false,
-        },
-        "applyKeyedRows: pin_digest is a digest column; a keyed import does not write it",
       ],
       [
         {
@@ -429,27 +384,5 @@ describe("applyKeyedRows: options", () => {
     ).toThrow(
       "applyKeyedRows: reversed_by is a bond column; a keyed import does not write it"
     );
-  });
-
-  test("should refuse sensitive values through a store that cannot seal them", () => {
-    const { items } = setup();
-    expect(() =>
-      applyKeyedRows(foreign(items), {
-        key: "code_key",
-        apply: false,
-        rows: [{ code_key: "A", pin: "1" }],
-      })
-    ).toThrow(
-      "applyKeyedRows: shop_item has sensitive columns and the store cannot keep their previous values sealed; use a store createStore made"
-    );
-    // Without sensitive values in the rows any store will do.
-    const tags = createStore<Keyed>(setup().context, TAG);
-    expect(
-      applyKeyedRows(foreign(tags), {
-        key: "label",
-        apply: true,
-        rows: [{ label: "a" }],
-      }).report.createCount
-    ).toBe(1);
   });
 });

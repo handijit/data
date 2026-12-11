@@ -4,7 +4,6 @@ import { defineTable } from "../../lib/index";
 import {
   COMMON_COLUMNS_SQL,
   createDataContext,
-  createFieldCipher,
   liveUniqueIndexSql,
   migrateDataTables,
   migrateModule,
@@ -12,10 +11,7 @@ import {
 } from "../../lib/sqlite";
 import type { DataContext, DataContextOptions } from "../../lib/sqlite";
 
-/** The field key of the test files: 32 fixed bytes. */
-export const KEY = new Uint8Array(32).fill(7);
-
-/** A contact card (a `main` table): a business key, a sensitive column, bytes, json, locals. */
+/** A contact card (a `main` table): a business key, bytes, json, locals. */
 export const CONTACT = defineTable({
   name: "cari_contact",
   prefix: "cari_",
@@ -24,7 +20,7 @@ export const CONTACT = defineTable({
     code: { type: "text" },
     code_key: { type: "text", businessKey: "code" },
     name: { type: "text" },
-    tckn: { type: "text", nullable: true, sensitive: true },
+    tckn: { type: "text", nullable: true },
     active: { type: "boolean" },
     extra: { type: "json", nullable: true },
     photo: { type: "blob", nullable: true },
@@ -100,8 +96,7 @@ export type ContractDbOptions = Omit<DataContextOptions, "now"> & {
 };
 
 /**
- * An in-memory file with data's tables and the `cari` module migrated, and its data context
- * (the field cipher under `KEY` unless one is given).
+ * An in-memory file with data's tables and the `cari` module migrated, and its data context.
  */
 export const openContractDb = (
   options: ContractDbOptions = {}
@@ -117,7 +112,6 @@ export const openContractDb = (
   const { clock = { time: Date.parse("2026-11-12T09:00:00.000Z") }, ...rest } =
     options;
   const context = createDataContext(db, {
-    cipher: createFieldCipher(KEY),
     ...rest,
     now: () => clock.time,
   });

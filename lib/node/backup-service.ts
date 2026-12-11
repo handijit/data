@@ -20,13 +20,6 @@ import type {
 import type { ZipEntry } from "@handijitcom/data/sheet";
 
 import {
-  createSealer,
-  DEFAULT_SCRYPT_COST,
-  openSealed,
-  SealError,
-  type BackupEncryption,
-} from "./backup-crypto";
-import {
   ArchiveTooLargeError,
   extractArchiveEntry,
   readArchiveEntries,
@@ -72,8 +65,6 @@ type BackupManifest<S extends object = Record<string, unknown>> =
     /** The kind's word in the file name (`otomatik`). */
     kind: string;
     attachments: string[];
-    /** Present when the backup was taken with a password: how its parts are sealed. */
-    encryption?: BackupEncryption;
   };
 
 /** What the backup service needs of the data client. */
@@ -112,25 +103,6 @@ type BackupServiceOptions<S extends object> = {
   archiveNames?: { database?: string; manifest?: string };
   /** The kinds' words in file names. Defaults `otomatik`, `elle`, `geri-yukleme-oncesi`, `sifirlama-oncesi`. */
   kindNames?: Partial<Record<BackupKind, string>>;
-  /**
-   * An optional backup password. While `get` gives one, every backup (automatic ones and the
-   * safety copies before a restore or a reset too) is encrypted with it: the database and the
-   * attachments are sealed with AES-256-GCM under a key scrypt derives from the password; the
-   * manifest stays readable. Without it a backup cannot be restored: the program says so when
-   * the password is set (`DATA_TEXTS.backup.passwordWarning`). The program keeps the password
-   * where only this user reads it (Electron's `safeStorage`), since the daily backup needs it
-   * without asking.
-   */
-  password?: {
-    get: () => string | null | Promise<string | null>;
-    /** Stores a new password, or null when it is removed. */
-    set: (password: string | null) => Promise<unknown>;
-    /**
-     * scrypt's cost as a power of two (N = 2^cost, r = 8, p = 3). Default 15, OWASP's setting
-     * for p = 3 (32 MiB); lower only in tests.
-     */
-    cost?: number;
-  };
   /** Whether a backup of this program's manifest may be opened. Default: the same slug. */
   accept?: (manifest: BackupManifest<S>) => boolean;
   /** Whether there is anything to back up automatically. Default: always. */
@@ -152,8 +124,6 @@ type BackupService<S extends object> = {
   inspect: (path: string) => Promise<{
     manifest: BackupManifest<S>;
     entries: Map<string, ZipEntry>;
-    /** Taken with a password: `restore` needs it (`PASSWORD_REQUIRED`, `WRONG_PASSWORD`). */
-    encrypted: boolean;
     /**
      * A backup of a 1.x program (data contract §12.2): its manifest names no `schemas` and its
      * `schemaVersion` is at most 21 (`legacyUpTo`). `restore` brings it up through `upgrade`.
@@ -161,7 +131,7 @@ type BackupService<S extends object> = {
     legacy: boolean;
   }>;
   /**
-   * Replaces the data with a backup. `password` opens a backup taken with one. `verify` sees
+   * Replaces the data with a backup. `verify` sees
    * the backup's database (a temporary copy) before anything changes and may refuse it by
    * throwing a `BackupError`. A 1.x backup is brought up by `upgrade` first.
    */
@@ -175,16 +145,12 @@ type BackupService<S extends object> = {
    * aside (renamed) instead, and the reset goes on: the way out when no backup exists.
    */
   reset: () => Promise<DataManifest<S>>;
-  /** Sets the password new backups are encrypted with, or removes it (null). */
-  setPassword: (password: string | null) => Promise<void>;
-  /** Whether new backups are encrypted. */
-  hasPassword: () => Promise<boolean>;
   /** One automatic backup a day when enabled; null when none was due. */
   runAutomatic: () => Promise<BackupEntry | null>;
   readonly directory: string;
 };
 
-/** A 1.x backup's attachment, taken out (and opened, when sealed) into the restore's folder. */
+/** A 1.x backup's attachment, taken out into the restore's folder. */
 type LegacyAttachment = {
   /** Its name in the 1.x backup (under `gorseller/`). */
   name: string;
@@ -194,8 +160,6 @@ type LegacyAttachment = {
 
 /** Options of `restore`. */
 type RestoreOptions<S extends object = Record<string, unknown>> = {
-  /** The password of a backup taken with one. */
-  password?: string;
   verify?: (databasePath: string) => Promise<void>;
   /**
    * Brings a 1.x backup's database up to this program's schema: the program's frozen 1.x
@@ -306,7 +270,6 @@ export const createBackupService = <S extends object>({
   attachments,
   archiveNames = {},
   kindNames: customKindNames = {},
-  password: passwordStore,
   accept = (manifest) => manifest.program === program.slug,
   shouldBackUp = () => true,
   autoIntervalMs = 20 * 3_600_000,
@@ -321,13 +284,6 @@ export const createBackupService = <S extends object>({
   const isSafe = attachments?.isSafe ?? isSafeAttachmentName;
   const listKey = attachments?.manifestKey ?? "attachments";
   const suffix = `.${extension}`;
-  const cost = passwordStore?.cost ?? DEFAULT_SCRYPT_COST;
-
-  /** The password new backups take; null (or an empty one) for none. */
-  const currentPassword = async (): Promise<string | null> => {
-    const value = (await passwordStore?.get()) ?? null;
-    return value === "" ? null : value;
-  };
 
   const writeWhole = async (
     path: string,
@@ -442,22 +398,13 @@ export const createBackupService = <S extends object>({
     await mkdir(backupDirectory, { recursive: true, mode: PRIVATE_FOLDER });
     const createdAt = now();
     const temporary = join(backupDirectory, `.kopya-${String(createdAt)}.db`);
-    const sealedDatabase = `${temporary}.muhurlu`;
     try {
-      const password = await currentPassword();
-      const sealer =
-        password === null ? null : await createSealer(password, cost);
       // One snapshot: the database copy, and its manifest and attachments read from that copy.
       const snapshot = await data.request<DataSnapshot<S>>({
         type: "copy-to",
         path: temporary,
       });
-      const files: ArchiveInput[] = [];
-      if (sealer === null) files.push({ name: databaseName, path: temporary });
-      else {
-        await sealer.sealFile(temporary, sealedDatabase, databaseName);
-        files.push({ name: databaseName, path: sealedDatabase, stored: true });
-      }
+      const files: ArchiveInput[] = [{ name: databaseName, path: temporary }];
       const present: string[] = [];
       if (attachments !== undefined) {
         for (const name of snapshot.attachments) {
@@ -469,16 +416,7 @@ export const createBackupService = <S extends object>({
             // A missing attachment is not worth losing a backup over.
             continue;
           }
-          const part = `${prefix}${name}`;
-          files.push(
-            sealer === null
-              ? { name: part, data: bytes }
-              : {
-                  name: part,
-                  data: sealer.sealBytes(bytes, part),
-                  stored: true,
-                }
-          );
+          files.push({ name: `${prefix}${name}`, data: bytes });
           present.push(name);
         }
       }
@@ -490,7 +428,6 @@ export const createBackupService = <S extends object>({
         createdAt,
         kind: kindNames[kind],
         [listKey]: present,
-        ...(sealer === null ? {} : { encryption: sealer.describe() }),
       };
       files.unshift({
         name: manifestName,
@@ -512,7 +449,6 @@ export const createBackupService = <S extends object>({
       };
     } finally {
       await rm(temporary, { force: true });
-      await rm(sealedDatabase, { force: true });
     }
   };
 
@@ -525,7 +461,6 @@ export const createBackupService = <S extends object>({
   ): Promise<{
     manifest: BackupManifest<S>;
     entries: Map<string, ZipEntry>;
-    encrypted: boolean;
     legacy: boolean;
   }> => {
     let entries: Map<string, ZipEntry>;
@@ -569,37 +504,8 @@ export const createBackupService = <S extends object>({
     return {
       manifest,
       entries,
-      encrypted: manifest.encryption !== undefined,
       legacy: isLegacyManifest(manifest, legacyUpTo),
     };
-  };
-
-  /**
-   * A sealed backup's failure as the user reads it. Anything but a wrong password or a newer
-   * format (a key that could not be derived, a part that does not open) is a damaged backup.
-   */
-  const sealFailure = (error: unknown): BackupError => {
-    const reason = (error as Partial<SealError>).reason;
-    if (reason === "WRONG_PASSWORD")
-      return new BackupError(texts.wrongPassword, "WRONG_PASSWORD");
-    if (reason === "NEWER")
-      return new BackupError(texts.newerBackup, "NEWER_BACKUP");
-    return new BackupError(texts.damagedBackup, "DAMAGED_BACKUP");
-  };
-
-  /** Opens a sealed backup's parts with the password, or refuses before anything changes. */
-  const opener = async (
-    manifest: BackupManifest<S>,
-    password: string | undefined
-  ) => {
-    if (manifest.encryption === undefined) return null;
-    if (password === undefined || password === "")
-      throw new BackupError(texts.passwordRequired, "PASSWORD_REQUIRED");
-    try {
-      return await openSealed(manifest.encryption, password);
-    } catch (error) {
-      throw sealFailure(error);
-    }
   };
 
   /** The attachments a backup lists and holds, under a safe name. */
@@ -615,29 +521,25 @@ export const createBackupService = <S extends object>({
     });
 
   /**
-   * An attachment's bytes, opened when sealed. A part that does not read whole (its CRC, its
-   * size) is a damaged backup; a sealed one that does not open throws its `SealError`.
+   * An attachment's bytes; a part that does not read whole (its CRC, its size) is a damaged
+   * backup.
    */
   const readAttachment = async (
     path: string,
-    { part, entry }: { part: string; entry: ZipEntry },
-    sealed: Awaited<ReturnType<typeof opener>>
+    { entry }: { entry: ZipEntry }
   ): Promise<Buffer> => {
-    let bytes: Buffer;
     try {
-      bytes = await readArchiveEntry(path, entry);
+      return await readArchiveEntry(path, entry);
     } catch {
       throw new BackupError(texts.damagedBackup, "DAMAGED_BACKUP");
     }
-    return sealed === null ? bytes : sealed.bytes(bytes, part);
   };
 
-  /** Takes a 1.x backup's attachments out (opened when sealed) into the restore's folder. */
+  /** Takes a 1.x backup's attachments out into the restore's folder. */
   const takeOutAttachments = async (
     path: string,
     manifest: BackupManifest<S>,
     entries: Map<string, ZipEntry>,
-    sealed: Awaited<ReturnType<typeof opener>>,
     folder: string
   ): Promise<LegacyAttachment[]> => {
     const taken: LegacyAttachment[] = [];
@@ -645,7 +547,7 @@ export const createBackupService = <S extends object>({
     await mkdir(target, { recursive: true, mode: PRIVATE_FOLDER });
     for (const attachment of attachmentParts(manifest, entries)) {
       const file = join(target, attachment.name);
-      await writeFile(file, await readAttachment(path, attachment, sealed), {
+      await writeFile(file, await readAttachment(path, attachment), {
         mode: PRIVATE_FILE,
       });
       taken.push({ name: attachment.name, path: file });
@@ -662,15 +564,9 @@ export const createBackupService = <S extends object>({
    */
   const restore = async (
     path: string,
-    {
-      password,
-      verify,
-      upgrade,
-      legacyUpTo = LEGACY_UP_TO,
-    }: RestoreOptions<S> = {}
+    { verify, upgrade, legacyUpTo = LEGACY_UP_TO }: RestoreOptions<S> = {}
   ): Promise<DataManifest<S>> => {
     const { manifest, entries } = await inspect(path, legacyUpTo);
-    const sealed = await opener(manifest, password);
     const database = entries.get(databaseName) as ZipEntry;
     await mkdir(backupDirectory, { recursive: true, mode: PRIVATE_FOLDER });
     // A backup without `schemas` may be a 1.x one: it is opened in a folder of its own, where its
@@ -687,13 +583,7 @@ export const createBackupService = <S extends object>({
       if (folder !== null)
         await mkdir(folder, { recursive: true, mode: PRIVATE_FOLDER });
       try {
-        await extractArchiveEntry(
-          path,
-          database,
-          temporary,
-          PRIVATE_FILE,
-          sealed?.streams(databaseName)
-        );
+        await extractArchiveEntry(path, database, temporary, PRIVATE_FILE);
       } catch (error) {
         if (errorCode(error) === "ENOSPC")
           throw new BackupError(texts.diskFull, "DISK_FULL");
@@ -710,7 +600,6 @@ export const createBackupService = <S extends object>({
             path,
             manifest,
             entries,
-            sealed,
             folder
           );
           try {
@@ -726,11 +615,11 @@ export const createBackupService = <S extends object>({
           }
         }
       }
-      // Every attachment is read whole (and opened, when sealed) before anything changes: a
+      // Every attachment is read whole before anything changes: a
       // damaged one found after the data was replaced would leave the restore half done.
       if (attachments !== undefined && !legacy)
         for (const attachment of attachmentParts(manifest, entries))
-          await readAttachment(path, attachment, sealed);
+          await readAttachment(path, attachment);
       await verify?.(temporary);
       // A file that cannot be read (damaged, or a host that failed to open it) needs no
       // manifest: without it no safety copy is taken, and the replaced file stays aside.
@@ -756,12 +645,11 @@ export const createBackupService = <S extends object>({
         for (const attachment of attachmentParts(manifest, entries))
           await writeFile(
             join(attachments.directory, attachment.name),
-            await readAttachment(path, attachment, sealed)
+            await readAttachment(path, attachment)
           );
       }
       return result;
     } catch (error) {
-      if (error instanceof SealError) throw sealFailure(error);
       if (error instanceof DataError && error.code === "SCHEMA_TOO_NEW")
         throw new BackupError(texts.newerBackup, "NEWER_BACKUP");
       if (
@@ -801,18 +689,6 @@ export const createBackupService = <S extends object>({
     return data.request<DataManifest<S>>({ type: "reset" });
   };
 
-  const setPassword = async (password: string | null): Promise<void> => {
-    if (passwordStore === undefined)
-      throw new Error(
-        "This backup service has no password store: pass the password option"
-      );
-    if (password === "")
-      throw new Error(
-        "A backup password cannot be empty; pass null to remove it"
-      );
-    await passwordStore.set(password);
-  };
-
   return {
     create,
     list: () => listIn(backupDirectory),
@@ -820,8 +696,6 @@ export const createBackupService = <S extends object>({
     restore,
     runAutomatic,
     reset,
-    setPassword,
-    hasPassword: async () => (await currentPassword()) !== null,
     directory: backupDirectory,
   };
 };

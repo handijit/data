@@ -35,8 +35,7 @@ export type Store<R extends Row = Row> = {
   readonly table: TableDefinition;
   /**
    * Adds a row: a new UUIDv7 (or the `id` given, as a sync or an import keeps it), version 1,
-   * `created_at` = `updated_at` = now, `search` folded from the search fields, sensitive
-   * values encrypted, each digest column (`digestOf`) made from its column's value. Journaled;
+   * `created_at` = `updated_at` = now, `search` folded from the search fields. Journaled;
    * marked as sample data in a sample context.
    */
   insert: (
@@ -195,15 +194,10 @@ export const same = (a: unknown, b: unknown): boolean => {
 
 /**
  * The record store of a `main`, `ledger`, `document` or `package` table (data contract §2, §9):
- * common columns, the optimistic lock, soft delete, local and bond columns, the `search` text,
- * encryption of sensitive columns, their digest columns and the journal, in one place, so no
- * package writes them by hand. A digest column (`digestOf`, data contract §13) is never given:
- * every write of its sensitive column sets it to `cipher.digest(value, "<table>.<column>")`
- * (null for null), so a lookup is `WHERE <digest column> = ?` with
- * `cipher.digest(input, "<table>.<column>")`. Each write runs in the context's transaction and
- * calls its `beforeWrite` hook first. Rows come back as stored, sensitive values decrypted. A
- * table of another class, a table with sensitive columns and no cipher, or one with digest
- * columns and a cipher without `digest`, throws `TypeError`.
+ * common columns, the optimistic lock, soft delete, local and bond columns, the `search` text
+ * and the journal, in one place, so no package writes them by hand. Each write runs in the
+ * context's transaction and calls its `beforeWrite` hook first. Rows come back as stored. A
+ * table of another class throws `TypeError`.
  */
 export const createStore = <R extends Row = Row>(
   context: DataContext,
@@ -213,83 +207,15 @@ export const createStore = <R extends Row = Row>(
     throw new TypeError(
       `createStore: ${table.name} is a ${table.class} table; it has no common columns`
     );
-  if (table.sensitiveColumns.length > 0 && context.cipher === null)
-    throw new TypeError(
-      `createStore: ${table.name} has sensitive columns; the context needs a field cipher`
-    );
   const { db, texts } = context;
   const name = identifier(table.name, "table name");
   const columns = columnsOf(table);
-  const sensitive = new Set(table.sensitiveColumns);
   const local = new Set(table.localColumns);
   const links = new Set(table.linkColumns);
   const hasSearch = table.search.length > 0;
-  /** The digest columns (`digestOf`), each with the sensitive column it is made of. */
-  const digests = Object.entries(table.columns).flatMap(([column, spec]) =>
-    spec.digestOf === undefined ? [] : [{ column, source: spec.digestOf }]
-  );
-  const digestColumns = new Set(digests.map(({ column }) => column));
-  if (digests.length > 0 && typeof context.cipher?.digest !== "function")
-    throw new TypeError(
-      `createStore: ${table.name} has digest columns; the context's field cipher needs digest`
-    );
-
   /** A checked column's value as SQLite keeps it (`toSql`, by the column's type). */
   const sqlOf = (value: unknown, column: string): SqlValue =>
     toSql(value, column, (columns[column] as { type: string }).type);
-  const cipher = context.cipher as NonNullable<DataContext["cipher"]>;
-  /**
-   * A sensitive value leaves only encrypted (data contract §13): text is sealed, null stays
-   * null, and anything else (a number, a bigint, bytes) is refused before it can reach the file
-   * or the journal in plain.
-   */
-  const encrypt = (column: string, value: SqlValue): SqlValue => {
-    if (!sensitive.has(column) || value === null) return value;
-    if (typeof value !== "string")
-      throw new TypeError(
-        `${table.name}: ${column} is sensitive and takes text (a ${
-          value instanceof Uint8Array ? "byte array" : typeof value
-        } was given)`
-      );
-    return cipher.encrypt(value, `${name}.${column}`);
-  };
-  /** Opens the sensitive values; a stored value that is not a sound `enc:v1` is unreadable. */
-  const decrypt = (row: Record<string, unknown>): R => {
-    for (const column of sensitive) {
-      const value = row[column];
-      if (value === null || value === undefined) continue;
-      try {
-        row[column] = cipher.decrypt(value as string, `${name}.${column}`);
-      } catch (error) {
-        // Another key's value, another column's, or one that is not `enc:v1` at all: the
-        // context's sentence either way.
-        throw new DataError(texts.fieldUnreadable, "FIELD_UNREADABLE", {
-          cause: error,
-        });
-      }
-    }
-    return row as R;
-  };
-  /**
-   * Each digest column whose sensitive column is in `written`, rebuilt from the plain value
-   * (data contract §13): `FieldCipher.digest(value, "<table>.<column>")`, null for null.
-   */
-  const digestsOf = (
-    written: Readonly<Record<string, unknown>>,
-    plain: Readonly<Record<string, unknown>>
-  ): Record<string, SqlValue> => {
-    const made: Record<string, SqlValue> = {};
-    for (const { column, source } of digests)
-      if (source in written)
-        made[column] =
-          plain[source] === null || plain[source] === undefined
-            ? null
-            : (cipher.digest as NonNullable<typeof cipher.digest>)(
-                plain[source] as string,
-                `${name}.${source}`
-              );
-    return made;
-  };
   const searchOf = (row: Readonly<Record<string, unknown>>): string =>
     searchText(
       ...table.search.map((column) =>
@@ -392,7 +318,7 @@ export const createStore = <R extends Row = Row>(
       reason: reason ?? null,
       ...(versioned ? { at: after.updated_at as string } : {}),
     });
-    return decrypt(after);
+    return after as R;
   };
 
   const store: Store<R> = {
@@ -401,8 +327,7 @@ export const createStore = <R extends Row = Row>(
       context.transaction(() => {
         checkColumns(
           values,
-          (column) =>
-            (!OWN.has(column) || column === "id") && !digestColumns.has(column),
+          (column) => !OWN.has(column) || column === "id",
           "given on insert"
         );
         const id = values.id === undefined ? newId() : values.id;
@@ -416,18 +341,12 @@ export const createStore = <R extends Row = Row>(
           updated_at: at,
           deleted_at: null,
         };
-        const plain: Record<string, unknown> = { ...row };
         for (const [column, value] of Object.entries(values)) {
           if (column === "id") continue;
-          const sqlValue = sqlOf(value, column);
-          plain[column] = sqlValue;
-          row[column] = encrypt(column, sqlValue);
+          row[column] = sqlOf(value, column);
         }
-        const made = digestsOf(values, plain);
-        Object.assign(row, made);
-        Object.assign(plain, made);
-        if (hasSearch) row.search = plain.search = searchOf(plain);
-        fire({ op: "insert", row: plain, previous: null });
+        if (hasSearch) row.search = searchOf(row);
+        fire({ op: "insert", row: { ...row }, previous: null });
         const names = Object.keys(row);
         db.prepare(
           `INSERT INTO ${name} (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`
@@ -446,15 +365,14 @@ export const createStore = <R extends Row = Row>(
           at,
         });
         if (context.sample) markSampleRow(db, table.name, id, at);
-        const stored = readRaw(id) as Record<string, unknown>;
-        return decrypt(stored);
+        return readRaw(id) as R;
       }),
 
     get: (id, { deleted = false } = {}) => {
       const row = readRaw(id);
       if (row === undefined || (row.deleted_at !== null && !deleted))
         return undefined;
-      return decrypt(row);
+      return row as R;
     },
 
     require: (id, options) => {
@@ -485,13 +403,11 @@ export const createStore = <R extends Row = Row>(
         tail = " LIMIT ? OFFSET ?";
         page.push(limit, offset ?? 0);
       }
-      return (
-        db
-          .prepare(
-            `SELECT * FROM ${name} WHERE ${conditions.join(" AND ")} ORDER BY ${orderBy}${tail}`
-          )
-          .all(...params, ...page) as Record<string, unknown>[]
-      ).map(decrypt);
+      return db
+        .prepare(
+          `SELECT * FROM ${name} WHERE ${conditions.join(" AND ")} ORDER BY ${orderBy}${tail}`
+        )
+        .all(...params, ...page) as R[];
     },
 
     count: ({ where, params = [], deleted = "exclude" } = {}) => {
@@ -519,32 +435,23 @@ export const createStore = <R extends Row = Row>(
         checkColumns(
           patch,
           (column) =>
-            !OWN.has(column) &&
-            !local.has(column) &&
-            !links.has(column) &&
-            !digestColumns.has(column),
+            !OWN.has(column) && !local.has(column) && !links.has(column),
           "updated"
         );
         const before = current(id, version, false);
         assertChangeable(before);
-        const plainBefore = decrypt({ ...before });
         const changes: Record<string, SqlValue> = {};
-        const plainAfter: Record<string, unknown> = { ...plainBefore };
         for (const [column, value] of Object.entries(patch)) {
           const sqlValue = sqlOf(value, column);
-          if (same(plainBefore[column], sqlValue)) continue;
-          plainAfter[column] = sqlValue;
-          changes[column] = encrypt(column, sqlValue);
+          if (!same(before[column], sqlValue)) changes[column] = sqlValue;
         }
-        if (Object.keys(changes).length === 0) return plainBefore;
-        const made = digestsOf(changes, plainAfter);
-        Object.assign(changes, made);
-        Object.assign(plainAfter, made);
+        if (Object.keys(changes).length === 0) return before as R;
+        const after: Record<string, unknown> = { ...before, ...changes };
         if (hasSearch && table.search.some((column) => column in changes)) {
-          const text = searchOf(plainAfter);
-          if (text !== before.search) changes.search = plainAfter.search = text;
+          const text = searchOf(after);
+          if (text !== before.search) changes.search = after.search = text;
         }
-        fire({ op: "update", row: plainAfter, previous: plainBefore });
+        fire({ op: "update", row: after, previous: { ...before } });
         return write(before, changes, "update", options.reason);
       }),
 
@@ -553,11 +460,10 @@ export const createStore = <R extends Row = Row>(
         const before = current(id, version, false);
         assertChangeable(before);
         const at = context.now();
-        const plainBefore = decrypt({ ...before });
         fire({
           op: "delete",
-          row: { ...plainBefore, deleted_at: at },
-          previous: plainBefore,
+          row: { ...before, deleted_at: at },
+          previous: { ...before },
         });
         // One write instant (data contract §9.1): deleted_at and updated_at are the same.
         return write(before, { deleted_at: at }, "delete", options.reason, at);
@@ -567,11 +473,10 @@ export const createStore = <R extends Row = Row>(
       context.transaction(() => {
         const before = current(id, version, true);
         assertChangeable(before);
-        const plainBefore = decrypt({ ...before });
         fire({
           op: "restore",
-          row: { ...plainBefore, deleted_at: null },
-          previous: plainBefore,
+          row: { ...before, deleted_at: null },
+          previous: { ...before },
         });
         return write(before, { deleted_at: null }, "restore", options.reason);
       }),
@@ -580,29 +485,22 @@ export const createStore = <R extends Row = Row>(
       context.transaction(() => {
         checkColumns(
           patch,
-          (column) => local.has(column) && !digestColumns.has(column),
+          (column) => local.has(column),
           "set as a local column"
         );
         const before = readRaw(id);
         if (before === undefined)
           throw new DataError(texts.notFound, "NOT_FOUND");
-        const plainBefore = decrypt({ ...before });
         const changes: Record<string, SqlValue> = {};
-        const plainAfter: Record<string, unknown> = { ...plainBefore };
         for (const [column, value] of Object.entries(patch)) {
           const sqlValue = sqlOf(value, column);
-          if (!same(plainBefore[column], sqlValue)) {
-            plainAfter[column] = sqlValue;
-            changes[column] = encrypt(column, sqlValue);
-          }
+          if (!same(before[column], sqlValue)) changes[column] = sqlValue;
         }
-        if (Object.keys(changes).length === 0) return plainBefore;
-        const made = digestsOf(changes, plainAfter);
-        Object.assign(changes, made);
+        if (Object.keys(changes).length === 0) return before as R;
         fire({
           op: "local",
-          row: { ...plainBefore, ...patch, ...made },
-          previous: plainBefore,
+          row: { ...before, ...patch },
+          previous: { ...before },
         });
         return write(before, changes, "local", null);
       }),
@@ -615,38 +513,14 @@ export const createStore = <R extends Row = Row>(
         if (before === undefined)
           throw new DataError(texts.notFound, "NOT_FOUND");
         const sqlValue = sqlOf(value, column);
-        const plainBefore = decrypt({ ...before });
-        if (same(before[column], sqlValue)) return plainBefore;
+        if (same(before[column], sqlValue)) return before as R;
         fire({
           op: "link",
-          row: { ...plainBefore, [column]: sqlValue },
-          previous: plainBefore,
+          row: { ...before, [column]: sqlValue },
+          previous: { ...before },
         });
         return write(before, { [column]: sqlValue }, "link", options.reason);
       }),
   };
-  sealers.set(store, {
-    seal: (column, value) => encrypt(column, value),
-    open: (column, value) =>
-      value === null ? null : cipher.decrypt(value, `${name}.${column}`),
-  });
   return store;
 };
-
-/** How a store seals and opens its sensitive columns' values (`sealerOf`). */
-type Sealer = {
-  /** A column's plain value as the file keeps it: `enc:v1` for a sensitive one. */
-  seal: (column: string, value: SqlValue) => SqlValue;
-  /** A sensitive column's sealed value opened again; null stays null. */
-  open: (column: string, value: string | null) => string | null;
-};
-
-const sealers = new WeakMap<object, Sealer>();
-
-/**
- * The sealer of a store `createStore` made, for a module of this package that keeps a
- * sensitive value outside the file (a keyed import's undo step) and must keep it sealed (data
- * contract §13). Not part of the public API; a store made elsewhere has none.
- */
-export const sealerOf = (store: object): Sealer | undefined =>
-  sealers.get(store);

@@ -177,19 +177,6 @@ export const createUndoStack = (
     gaps.clear();
   };
 
-  const plainOf = (
-    table: TableDefinition,
-    column: string,
-    value: JsonValue | undefined
-  ): SqlValue => {
-    const sql = sqlOf(value);
-    if (sql === null || !table.sensitiveColumns.includes(column)) return sql;
-    return (context.cipher as NonNullable<DataContext["cipher"]>).decrypt(
-      sql as string,
-      `${table.name}.${column}`
-    );
-  };
-
   const refuse = (): never => {
     throw new DataError(texts.undoNotPossible, "UNDO_NOT_POSSIBLE");
   };
@@ -245,7 +232,7 @@ export const createUndoStack = (
     }
     const columns = Object.keys(entry.changes);
     const before = (column: string): SqlValue =>
-      plainOf(table, column, (entry.changes[column] as JsonValue[])[0]);
+      sqlOf((entry.changes[column] as JsonValue[])[0]);
     if (columns.every((column) => table.localColumns.includes(column))) {
       store.setLocal(
         id,

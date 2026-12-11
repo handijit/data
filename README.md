@@ -14,8 +14,7 @@ for import and export, an import pipeline that takes a file whole or not at all 
 it, and full-text search that folds Turkish letters. It is also the layer of the data contract
 that every package shares: UUIDv7 ids and instants, table declarations with their classes, a
 record store with common columns and the optimistic lock, a hash-chained change journal, one
-module migration, number series, a tree helper, the company and node records, field
-encryption, sample data, the three-way merge of the sync, the undo stack, the open-format full
+module migration, number series, a tree helper, the company and node records, sample data, the three-way merge of the sync, the undo stack, the open-format full
 archive with its `schema.json`, saved import formats and fixed-width import, and a service
 bridge that carries a package's errors across Electron IPC with their codes.
 
@@ -37,16 +36,13 @@ bridge that carries a package's errors across Electron IPC with their codes.
   and replaceable (`DATA_TEXTS`, `texts` options).
 - **A program's 1.x data moves in**: integer ids become deterministic UUIDv7s, the audit log
   becomes the journal, and a 1.x backup is upgraded while it is restored.
-- **Backups with an optional password**: the database and the attachments sealed with
-  AES-256-GCM under a key scrypt derives from the password; backups without one still restore.
-- **860 tests, 100 % coverage** of statements, branches, functions and lines, unit tests only:
+- **794 tests, 100 % coverage** of statements, branches, functions and lines, unit tests only:
   real SQLite files in a temporary folder, a power cut (a WAL left behind), damaged pages, a
   full disk and a read-only folder (injected file-system errors), a restore that fails half
-  way, a tampered journal, a wrong or missing password, the optimistic lock and soft delete,
-  sensitive and digest columns, forward-only migrations and `SCHEMA_TOO_NEW`, an import and
-  its undo, and the CSV, xlsx and zip codec. Electron is a fake passed in; no test starts it.
-- **Size** (gzip, unminified ESM, comments included): 24.7 kB pure (tree-shaken: a page pays
-  for what it imports), 26.2 kB `node`, 39.1 kB `sqlite`, 19.6 kB `sheet`, 3.0 kB `electron`.
+  way, a tampered journal, the optimistic lock and soft delete, forward-only migrations and
+  `SCHEMA_TOO_NEW`, an import and its undo, and the CSV, xlsx and zip codec. Electron is a fake passed in; no test starts it.
+- **Size** (gzip, unminified ESM, comments included): 24.1 kB pure (tree-shaken: a page pays
+  for what it imports), 23.6 kB `node`, 34.4 kB `sqlite`, 19.6 kB `sheet`, 3.0 kB `electron`.
 
 ## Table of contents
 
@@ -62,6 +58,7 @@ bridge that carries a package's errors across Electron IPC with their codes.
 - [Bundle size](#bundle-size)
 - [TypeScript](#typescript)
 - [FAQ and troubleshooting](#faq-and-troubleshooting)
+- [Migrating from @handijitcom/data 1.0](#migrating-from-handijitcomdata-10)
 - [Migrating from @handijit/data](#migrating-from-handijitdata)
 - [Contributing](#contributing)
 - [Releasing](#releasing)
@@ -178,25 +175,25 @@ and applies them with the merge helpers and the journal here.
 
 ### Pure (`@handijitcom/data`)
 
-| Name                                                                                                                                                                                                                                      | What it does                                                                                                                                    |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DataError`, `BackupError`, `SchemaTooNewError`                                                                                                                                                                                           | A failure with a sentence for the user (`message`) and a `code`. One class for every entry.                                                     |
-| `ServiceError<Code>`, `isServiceError(value, name?)`, `toServiceFailure`, `serviceErrorFrom`, `isServiceFailure`                                                                                                                          | The base of every package's error class: `{ name, code, message, fields, details }`, plain data with `toJSON`. `DataError` extends it.          |
-| `createServiceClient({ methods, invoke, errors? })`, `createServiceDispatcher({ methods, service, writes?, readOnly?, isRefusal?, texts? })`, `createLocalClient`                                                                         | A service bridge: one method list gives the page's client and main's dispatcher; refusals keep their class, code, fields and details.           |
-| `newId<Entity>()`, `isId`, `idTime`, `createIdGenerator`, `uuidV7From`, `Id<Entity>`                                                                                                                                                      | UUIDv7 ids (RFC 9562, growing within a process), branded by entity for the type checker.                                                        |
-| `nowUtc()`, `createUtcClock({ now?, after? })`, `toInstant`, `isInstant`, `isCalendarDate`                                                                                                                                                | Instants as `2026-11-12T07:05:31.123Z`, never going back; calendar days `YYYY-MM-DD`.                                                           |
-| `defineTable(spec)`, `createTableRegistry(...tables)`, `columnsOf`, `COMMON_COLUMNS`, `DATA_TABLES`, `schemaTable(prefix)`                                                                                                                | Table declarations with their class, local, sensitive, digest, bond and scaled columns, checked against the contract; a registry in sync order. |
-| `mergeRows({ table, base, local, incoming, mergedAt })`, `compareLedgerRows(table, local, incoming)`                                                                                                                                      | The sync's three-way merge of a changed row and the ledger row comparison, losing values returned as conflicts.                                 |
-| `uniqueKey(text)`, `collisionKey(key, node)`, `nodeShortName(nodeId)`                                                                                                                                                                     | The Turkish-folded, upper-case key of a code or name for a live-rows unique index (instead of `COLLATE NOCASE`).                                |
-| `canonicalJson(value)`, `buildTree(rows, { id, parent })`                                                                                                                                                                                 | JSON with one spelling (hashes, signatures); records with a parent column as a tree, orphans and cycles kept.                                   |
-| `DATA_TEXTS`, `DataTexts`                                                                                                                                                                                                                 | Every user-facing sentence (Turkish); each factory takes `texts` to replace any of them.                                                        |
-| `searchText(...parts)`                                                                                                                                                                                                                    | Folds Turkish letters, lowers case, punctuation to spaces: what the search index stores.                                                        |
-| `searchWords(input, max?)`, `ftsQuery(input, maxWords = 8)`                                                                                                                                                                               | The words of a query; an FTS5 prefix query (`"sise"* "su"*`), or `null` when nothing is searchable.                                             |
-| `suggestMapping`, `carryMapping`, `detectHeaderRow`, `matchScore`, `normalizeHeader`, `assignColumn`, `missingRequired`, `toRequestMapping`, `toHeaderMapping`, `headersOf`, `columnCount`, `columnLetter`, `columnLabel`, `exampleValue` | An import wizard's column mapping: headers matched to `ImportField`s by label and aliases, a mapping carried to a file whose columns moved.     |
-| `createImportPipeline({ db, process, undo, batches, onCommit?, onUndo? })`                                                                                                                                                                | `preview` (a dry run), `commit` (whole or nothing), `undoBatch`, `listBatches`.                                                                 |
-| `toImportProfile`, `applyImportProfile(settings, sheets, fields)`, `pickImportProfile(profiles, sheets, fields)`, `profileReadOptions`, `checkImportProfile`, `checkFixedWidthLayout`                                                     | Saved import formats: a wizard's choices kept by header names, applied to the next file (sheet, header row, mapping, what is missing).          |
-| `createImportFileStore({ keep?, sampleRows? })`                                                                                                                                                                                           | Picked files by token between a wizard's preview and commit; `displayCell`, `wireCell`.                                                         |
-| `readAllPages(fetch, pageSize = 500)`                                                                                                                                                                                                     | A paged list read to the end (exports).                                                                                                         |
+| Name                                                                                                                                                                                                                                      | What it does                                                                                                                                |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DataError`, `BackupError`, `SchemaTooNewError`                                                                                                                                                                                           | A failure with a sentence for the user (`message`) and a `code`. One class for every entry.                                                 |
+| `ServiceError<Code>`, `isServiceError(value, name?)`, `toServiceFailure`, `serviceErrorFrom`, `isServiceFailure`                                                                                                                          | The base of every package's error class: `{ name, code, message, fields, details }`, plain data with `toJSON`. `DataError` extends it.      |
+| `createServiceClient({ methods, invoke, errors? })`, `createServiceDispatcher({ methods, service, writes?, readOnly?, isRefusal?, texts? })`, `createLocalClient`                                                                         | A service bridge: one method list gives the page's client and main's dispatcher; refusals keep their class, code, fields and details.       |
+| `newId<Entity>()`, `isId`, `idTime`, `createIdGenerator`, `uuidV7From`, `Id<Entity>`                                                                                                                                                      | UUIDv7 ids (RFC 9562, growing within a process), branded by entity for the type checker.                                                    |
+| `nowUtc()`, `createUtcClock({ now?, after? })`, `toInstant`, `isInstant`, `isCalendarDate`                                                                                                                                                | Instants as `2026-11-12T07:05:31.123Z`, never going back; calendar days `YYYY-MM-DD`.                                                       |
+| `defineTable(spec)`, `createTableRegistry(...tables)`, `columnsOf`, `COMMON_COLUMNS`, `DATA_TABLES`, `schemaTable(prefix)`                                                                                                                | Table declarations with their class, local, bond and scaled columns, checked against the contract; a registry in sync order.                |
+| `mergeRows({ table, base, local, incoming, mergedAt })`, `compareLedgerRows(table, local, incoming)`                                                                                                                                      | The sync's three-way merge of a changed row and the ledger row comparison, losing values returned as conflicts.                             |
+| `uniqueKey(text)`, `collisionKey(key, node)`, `nodeShortName(nodeId)`                                                                                                                                                                     | The Turkish-folded, upper-case key of a code or name for a live-rows unique index (instead of `COLLATE NOCASE`).                            |
+| `canonicalJson(value)`, `buildTree(rows, { id, parent })`                                                                                                                                                                                 | JSON with one spelling (hashes, signatures); records with a parent column as a tree, orphans and cycles kept.                               |
+| `DATA_TEXTS`, `DataTexts`                                                                                                                                                                                                                 | Every user-facing sentence (Turkish); each factory takes `texts` to replace any of them.                                                    |
+| `searchText(...parts)`                                                                                                                                                                                                                    | Folds Turkish letters, lowers case, punctuation to spaces: what the search index stores.                                                    |
+| `searchWords(input, max?)`, `ftsQuery(input, maxWords = 8)`                                                                                                                                                                               | The words of a query; an FTS5 prefix query (`"sise"* "su"*`), or `null` when nothing is searchable.                                         |
+| `suggestMapping`, `carryMapping`, `detectHeaderRow`, `matchScore`, `normalizeHeader`, `assignColumn`, `missingRequired`, `toRequestMapping`, `toHeaderMapping`, `headersOf`, `columnCount`, `columnLetter`, `columnLabel`, `exampleValue` | An import wizard's column mapping: headers matched to `ImportField`s by label and aliases, a mapping carried to a file whose columns moved. |
+| `createImportPipeline({ db, process, undo, batches, onCommit?, onUndo? })`                                                                                                                                                                | `preview` (a dry run), `commit` (whole or nothing), `undoBatch`, `listBatches`.                                                             |
+| `toImportProfile`, `applyImportProfile(settings, sheets, fields)`, `pickImportProfile(profiles, sheets, fields)`, `profileReadOptions`, `checkImportProfile`, `checkFixedWidthLayout`                                                     | Saved import formats: a wizard's choices kept by header names, applied to the next file (sheet, header row, mapping, what is missing).      |
+| `createImportFileStore({ keep?, sampleRows? })`                                                                                                                                                                                           | Picked files by token between a wizard's preview and commit; `displayCell`, `wireCell`.                                                     |
+| `readAllPages(fetch, pageSize = 500)`                                                                                                                                                                                                     | A paged list read to the end (exports).                                                                                                     |
 
 Types: `CellValue`, `WireCell`, `Sheet`, `SheetInfo`, `ReadResult`, `DataTable`, `WriteColumn`,
 `ColumnKind`, `ImportField`, `ColumnMapping`, `HeaderMapping`, `ImportReportBase`,
@@ -218,7 +215,7 @@ Types: `CellValue`, `WireCell`, `Sheet`, `SheetInfo`, `ReadResult`, `DataTable`,
 | `SchemaTooNewError`                                                                                                                                                                                                                    | The file was written by a newer program (`code: "SCHEMA_TOO_NEW"`).                                                                                                                                                                               |
 | `openReadOnlyDatabase`, `schemaVersion`, `copyDatabaseTo` (`VACUUM INTO`), `checkIntegrity(db, thorough?)`, `relieveMemory`                                                                                                            |                                                                                                                                                                                                                                                   |
 | `createDataHost(options)`                                                                                                                                                                                                              | The data process's state: opening and checking the file, the open marker, copies, restore, reset, `read-sheet`, probes. See [Semantics](#semantics).                                                                                              |
-| `createBackupService(options)`                                                                                                                                                                                                         | `create`, `list`, `inspect` (with `encrypted` and `legacy`), `restore(path, { password?, verify?, upgrade?, legacyUpTo? })`, `reset`, `setPassword`, `hasPassword`, `runAutomatic`.                                                               |
+| `createBackupService(options)`                                                                                                                                                                                                         | `create`, `list`, `inspect` (with `legacy`), `restore(path, { verify?, upgrade?, legacyUpTo? })`, `reset`, `runAutomatic`.                                                                                                                        |
 | `writeArchive`, `readArchiveEntries`, `readArchiveEntry`, `extractArchiveEntry`, `ArchiveTooLargeError`                                                                                                                                | The streamed zip a backup is: a database of gigabytes never sits in memory.                                                                                                                                                                       |
 | `createImportBatchStore(db, { table? })`, `importBatchTableSql(table?)`                                                                                                                                                                | The pipeline's batches in SQLite (`import_batch`).                                                                                                                                                                                                |
 | `createImportSnapshotStore(db, { table?, batchTable? })`, `importSnapshotTableSql(table?, batchTable?)`                                                                                                                                | A snapshot import's row keys by source (`import_batch_key`): `record`, `previous`, `missing(sourceKey, keys)` (the previous batch's rows the new list lacks; undone batches skipped).                                                             |
@@ -235,37 +232,36 @@ Every function takes the program's own connection (a node:sqlite `DatabaseSync`,
 of `openDatabase`) or a data context made from it; the entry imports the pure entry and the
 codec by name, `@handijitcom/tr` and `node:crypto`.
 
-| Name                                                                                                          | What it does                                                                                                                                                                                                                                                 |
-| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `migrateModule(db, { name, steps, adopt?, transaction? })`, `moduleSchemaVersion`                             | A package's tables to their latest version in one transaction, recorded in `<name>_schema`; tables newer than the steps throw `SchemaTooNewError`.                                                                                                           |
-| `migrateDataTables(db)`, `DATA_SCHEMA_STEPS`, `COMMON_COLUMNS_SQL`, `SEARCH_COLUMN_SQL`, `liveUniqueIndexSql` | `data`'s own tables (see [Tables](#tables)); the DDL of the common columns and of a live-rows unique index.                                                                                                                                                  |
-| `createDataContext(db, { actor?, cipher?, transaction?, now?, beforeWrite?, texts? })`                        | One file's context: its node, its clock (seeded from the journal), its journal, the write hook (a closed period refuses there).                                                                                                                              |
-| `createStore(context, table)`                                                                                 | `insert`, `get`, `require`, `list`, `count`, `update(id, version, patch)`, `remove`, `restore`, `setLocal`, `link`.                                                                                                                                          |
-| `createUndoStack(context, { tables, limit? })`                                                                | `track(label, work)`, `undo`, `peek`, `steps`, `clear`: the undo stack from the journal, under the optimistic lock (data contract §9.3).                                                                                                                     |
-| `exportDataArchive(context, tables, { plainSensitive?, now? })`, `readDataArchive`, `restoreDataArchive`      | The open-format full archive (§12.4): `schema.json` and one raw CSV per synced table; back into the same engine with ids kept, conflicts listed.                                                                                                             |
-| `createImportProfiles(context)`                                                                               | `save`, `update`, `remove`, `get`, `list(kind)`, `setWatchedFolder(id, folder)`, `watched()`: saved import formats in `data_import_profile` (synced, soft-deleted, unique name per kind; the watched folder local).                                          |
-| `applyKeyedRows(store, { key, rows, existing?, missing?, apply })`, `undoKeyedEntry(store, entry)`            | Update by key: each row finds the live record by its key column(s) and updates what differs or adds one; empty, repeated and ambiguous keys are errors; the report and undo steps fit the import pipeline (a sensitive column's previous value kept sealed). |
-| `createJournal(db, …)`, `GENESIS_HASH`, `sha256Hex`                                                           | The journal on its own: `append`, `event`, `read`, `changedRows`, `lastSeq`, `verify`, `redact`. A context has one.                                                                                                                                          |
-| `createSequences(context)`                                                                                    | `next(key, { prefix?, width?, node? })`, `peek`, `ensureAtLeast`, `format`: gapless series in the caller's transaction.                                                                                                                                      |
-| `createTree(db, { table, parentColumn?, idColumn?, liveOnly? })`                                              | `ancestors`, `descendants`, `path`, `depth`, `wouldCycle`, `assertParent` (`TREE_CYCLE`).                                                                                                                                                                    |
-| `initCompany`, `readCompany`, `updateCompany`, `createCompanyStore`                                           | The file's `data_company` row.                                                                                                                                                                                                                               |
-| `readNode`, `ensureNode`, `renewNode`, `setNumberPrefix`                                                      | The file's `data_node` row: node id, origin, number prefix.                                                                                                                                                                                                  |
-| `createFieldCipher(key)`, `generateFieldKey`, `isEncryptedValue`                                              | AES-256-GCM `enc:v1:<nonce>:<ciphertext>` values bound to their column; `digest(value, context?)`, a keyed HMAC-SHA-256 (64 hex) for an exact-match lookup column, bound to the field key (declare the column with `digestOf`).                              |
-| `seedSampleData`, `markSample`, `isSample`, `countSamples`, `notSampleSql`, `removeSampleData`                | Sample data marked in `data_sample`, skipped by counts, removed in one step.                                                                                                                                                                                 |
-| `mergeRecords`, `mergedId`, `purgeRecord`                                                                     | Two records into one (`data_merge_map`); disposal with a journal redaction and a tombstone.                                                                                                                                                                  |
-| `legacyCompanyId`, `legacyId`, `mapLegacyIds`, `legacyIdOf`                                                   | The deterministic UUIDv7s of a 1.x file's integer ids (`data_legacy_map`); a shipped row maps to its `fixedId`; `collect: false` streams millions of rows without a map.                                                                                     |
-| `legacyKeyId`, `fixedId`                                                                                      | A 1.x row keyed by text (`oldestAt + offset`, the offset the caller's); a shipped row's fixed id (time 0, `SHA-256("<entity>\|<key>")`).                                                                                                                     |
-| `writeLegacyOrigin`, `readLegacyOrigin`                                                                       | A moved file's origin record (`data_legacy_origin`, one row): company id, oldest instant, first warehouse's instant, `stable`, source program and version.                                                                                                   |
-| `importLegacyJournal(context, { rows, eventPrefix, actorOf, deviceOf, targetOf? })`                           | A 1.x `audit_log` into the journal as `<prefix>.<action>` events in old id order, the original instant in `legacy_at`, the chain rebuilt from its start.                                                                                                     |
-| `runLegacyMigration(db, work, { onProgress?, userVersion? })`, `LegacyMigrationError`                         | One `BEGIN … COMMIT` with foreign keys off outside it, `foreign_key_check` before the commit, `user_version`, progress with the time left.                                                                                                                   |
-| `savepointTransaction(db, name?)`, `identifier`, `hasTable`                                                   | The helpers they are built on.                                                                                                                                                                                                                               |
+| Name                                                                                                          | What it does                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `migrateModule(db, { name, steps, adopt?, transaction? })`, `moduleSchemaVersion`                             | A package's tables to their latest version in one transaction, recorded in `<name>_schema`; tables newer than the steps throw `SchemaTooNewError`.                                                                  |
+| `migrateDataTables(db)`, `DATA_SCHEMA_STEPS`, `COMMON_COLUMNS_SQL`, `SEARCH_COLUMN_SQL`, `liveUniqueIndexSql` | `data`'s own tables (see [Tables](#tables)); the DDL of the common columns and of a live-rows unique index.                                                                                                         |
+| `createDataContext(db, { actor?, transaction?, now?, beforeWrite?, texts? })`                                 | One file's context: its node, its clock (seeded from the journal), its journal, the write hook (a closed period refuses there).                                                                                     |
+| `createStore(context, table)`                                                                                 | `insert`, `get`, `require`, `list`, `count`, `update(id, version, patch)`, `remove`, `restore`, `setLocal`, `link`.                                                                                                 |
+| `createUndoStack(context, { tables, limit? })`                                                                | `track(label, work)`, `undo`, `peek`, `steps`, `clear`: the undo stack from the journal, under the optimistic lock (data contract §9.3).                                                                            |
+| `exportDataArchive(context, tables, { now? })`, `readDataArchive`, `restoreDataArchive`                       | The open-format full archive (§12.4): `schema.json` and one raw CSV per synced table; back into the same engine with ids kept, conflicts listed.                                                                    |
+| `createImportProfiles(context)`                                                                               | `save`, `update`, `remove`, `get`, `list(kind)`, `setWatchedFolder(id, folder)`, `watched()`: saved import formats in `data_import_profile` (synced, soft-deleted, unique name per kind; the watched folder local). |
+| `applyKeyedRows(store, { key, rows, existing?, missing?, apply })`, `undoKeyedEntry(store, entry)`            | Update by key: each row finds the live record by its key column(s) and updates what differs or adds one; empty, repeated and ambiguous keys are errors; the report and undo steps fit the import pipeline.          |
+| `createJournal(db, …)`, `GENESIS_HASH`, `sha256Hex`                                                           | The journal on its own: `append`, `event`, `read`, `changedRows`, `lastSeq`, `verify`, `redact`. A context has one.                                                                                                 |
+| `createSequences(context)`                                                                                    | `next(key, { prefix?, width?, node? })`, `peek`, `ensureAtLeast`, `format`: gapless series in the caller's transaction.                                                                                             |
+| `createTree(db, { table, parentColumn?, idColumn?, liveOnly? })`                                              | `ancestors`, `descendants`, `path`, `depth`, `wouldCycle`, `assertParent` (`TREE_CYCLE`).                                                                                                                           |
+| `initCompany`, `readCompany`, `updateCompany`, `createCompanyStore`                                           | The file's `data_company` row.                                                                                                                                                                                      |
+| `readNode`, `ensureNode`, `renewNode`, `setNumberPrefix`                                                      | The file's `data_node` row: node id, origin, number prefix.                                                                                                                                                         |
+| `seedSampleData`, `markSample`, `isSample`, `countSamples`, `notSampleSql`, `removeSampleData`                | Sample data marked in `data_sample`, skipped by counts, removed in one step.                                                                                                                                        |
+| `mergeRecords`, `mergedId`, `purgeRecord`                                                                     | Two records into one (`data_merge_map`); disposal with a journal redaction and a tombstone.                                                                                                                         |
+| `legacyCompanyId`, `legacyId`, `mapLegacyIds`, `legacyIdOf`                                                   | The deterministic UUIDv7s of a 1.x file's integer ids (`data_legacy_map`); a shipped row maps to its `fixedId`; `collect: false` streams millions of rows without a map.                                            |
+| `legacyKeyId`, `fixedId`                                                                                      | A 1.x row keyed by text (`oldestAt + offset`, the offset the caller's); a shipped row's fixed id (time 0, `SHA-256("<entity>\|<key>")`).                                                                            |
+| `writeLegacyOrigin`, `readLegacyOrigin`                                                                       | A moved file's origin record (`data_legacy_origin`, one row): company id, oldest instant, first warehouse's instant, `stable`, source program and version.                                                          |
+| `importLegacyJournal(context, { rows, eventPrefix, actorOf, deviceOf, targetOf? })`                           | A 1.x `audit_log` into the journal as `<prefix>.<action>` events in old id order, the original instant in `legacy_at`, the chain rebuilt from its start.                                                            |
+| `runLegacyMigration(db, work, { onProgress?, userVersion? })`, `LegacyMigrationError`                         | One `BEGIN … COMMIT` with foreign keys off outside it, `foreign_key_check` before the commit, `user_version`, progress with the time left.                                                                          |
+| `savepointTransaction(db, name?)`, `identifier`, `hasTable`                                                   | The helpers they are built on.                                                                                                                                                                                      |
 
 Types: `SqlConnection`, `SqlStatement`, `SqlValue`, `Transaction`, `DataContext`,
 `DataContextOptions`, `WriteEvent`, `Store`, `ListOptions`, `DeletedFilter`, `WriteOptions`,
 `Journal`, `JournalEntry`, `JournalInput`, `JournalOp`, `JournalVerification`,
 `ModuleMigration`, `ModuleStep`, `ModuleAdoption`, `Sequences`, `SequenceFormat`,
 `SequenceNumber`, `Tree`, `TreeOptions`, `CompanyRow`, `CompanyInput`, `NodeRecord`,
-`NodeOrigin`, `FieldCipher`, `SampleSeeder`, `MergeRecordsOptions`, `MergeReference`,
+`NodeOrigin`, `SampleSeeder`, `MergeRecordsOptions`, `MergeReference`,
 `PurgeOptions`, `LegacyIdInput`, `LegacyKeyIdInput`, `LegacyRow`, `LegacyTime`,
 `MapLegacyIdsInput`, `LegacyOrigin`, `LegacyOriginInput`, `LegacyAuditRow`,
 `ImportLegacyJournalOptions`, `LegacyJournalReport`, `LegacyMigrationOptions`,
@@ -380,11 +376,6 @@ const results = createImportPipeline({
 });
 ```
 
-A row may update a sensitive column (a member's TC kimlik no): its previous value is kept in
-the undo step sealed (`enc:v1`, the step's `sealed` names the column), so the batch's undo JSON
-and the backups that carry it never hold it in plain; `undoKeyedEntry` opens it with the store's
-cipher. Pass a store `createStore` made.
-
 A watched folder (`createWatchedFolder` in `/node`) is tied to its format with
 `profiles.setWatchedFolder(profile.id, folder)` (null unties it). The folder is a path of this
 computer, so it is a local column: it changes no `version`, is never synced and stays out of
@@ -434,7 +425,7 @@ undo.undo(); // the old values back, journaled "Geri alındı: Cari kart düzenl
 ```
 
 An insert is taken back by a soft delete, a soft delete by a restore, a field change by its old
-values (sensitive ones encrypted again), a local column without moving the version. A ledger
+values, a local column without moving the version. A ledger
 row, a disposed record and a final document cannot be taken back (`UNDO_NOT_POSSIBLE`,
 `DOCUMENT_FINAL`): those are corrected by a reversing row. "In between" means any write the
 stack did not make, a local column's included: after the stack's last write to the record, or
@@ -457,8 +448,8 @@ const { inserted, unchanged, linked, conflicts, unknownTables } =
 Main, ledger, document, content and package tables travel; derived, auxiliary and reference
 tables and local columns do not (data contract §12.4). Each CSV holds the stored values: whole
 numbers raw, text quoted, NULL empty, bytes base64; `schema.json` names each column's type,
-scale and reference and each module's schema version. Sensitive values stay encrypted unless
-`plainSensitive` (for a user allowed to see them). A restore keeps every id, version and
+scale and reference and each module's schema version. Every value travels as the file holds
+it. A restore keeps every id, version and
 instant, journals each row, refuses an archive of a newer schema and writes over nothing
 (data contract §11.5, each meeting listed in `conflicts` and recorded in the journal as a
 `data.archive_conflict` event with the archive's values):
@@ -488,11 +479,7 @@ instant, journals each row, refuses an archive of a newer schema and writes over
 
 The folded key column and `search` are rebuilt from the values, never taken from the archive,
 so a forged key cannot slip past the live unique index (§8.4); an archive that gives a folded
-key without the column it is made of is `ARCHIVE_INVALID` (`details.table`/`column`). A digest
-column (`digestOf`) is rebuilt the same way, with the file's own cipher: a keyed digest belongs
-to the field key, so the archive's digest (made under the source file's key) is never taken,
-and a PIN or fingerprint moved with `plainSensitive` into another company file is still found
-there; a digest without its column is `ARCHIVE_INVALID` too. A record
+key without the column it is made of is `ARCHIVE_INVALID` (`details.table`/`column`). A record
 an earlier restore renamed counts as unchanged, so a rename is recorded once however often the
 same archive comes back; that holds both ways and for ledger rows too (a ledger row differing
 only by the renamed key is not `ARCHIVE_LEDGER_CHANGED`): the file holding `<key>-<source node>`
@@ -504,12 +491,6 @@ at a record neither the archive nor the file gives (a reference the declaration 
 or a damaged archive) refuses the restore with `ARCHIVE_REFERENCE` before the commit, instead
 of SQLite's own "FOREIGN KEY constraint failed".
 
-Sensitive values follow the program's declaration, never the archive's label (data contract
-§13): a declared sensitive column is stored only sealed with the file's key (plain values are
-encrypted, sealed ones must open), an undeclared one plain. An archive sealed with another
-company file's key is refused before anything is written (`ARCHIVE_KEY_MISMATCH`): restore it
-into its own file, or export it again with `plainSensitive`.
-
 ### Search
 
 ```ts
@@ -519,30 +500,6 @@ db.exec(searchIndexTableSql("product_search"));
 const search = createSearchIndex(db, "product_search");
 search.put(product.id, product.code, product.name, product.brand);
 search.match("şişe su"); // ids, best first; null for an empty query
-```
-
-### A backup password
-
-```ts
-const backups = createBackupService({
-  // …
-  password: {
-    // Kept where only this user reads it: the daily backup needs it without asking.
-    get: () => passwords.read(), // string | null
-    set: (password) => passwords.write(password),
-  },
-});
-
-await backups.setPassword(typed); // DATA_TEXTS.backup.passwordWarning: a lost password loses the backups
-await backups.setPassword(null); // new backups are plain again
-
-const { encrypted } = await backups.inspect(path);
-try {
-  await backups.restore(path, encrypted ? { password: await askUser() } : {});
-} catch (error) {
-  if (error instanceof BackupError && error.code === "WRONG_PASSWORD")
-    askAgain();
-}
 ```
 
 ### Starting over when the file is damaged and there is no backup
@@ -599,7 +556,7 @@ export const CARI_CONTACT = defineTable({
     // The unique business key (§8.4, §11.5): uniqueKey(code), renamed on a collision.
     code_key: { type: "text", businessKey: "code" },
     name: { type: "text", specName: "unvan" },
-    tckn: { type: "text", nullable: true, sensitive: true },
+    tckn: { type: "text", nullable: true },
   },
   search: ["code", "name"],
 });
@@ -619,7 +576,6 @@ migrateModule(db.raw, {
 const context = createDataContext(db.raw, {
   transaction: db.transaction,
   actor: () => currentUserId, // an access user id, or null
-  cipher, // createFieldCipher(key from the program's secret store)
   beforeWrite: (event) => periodLock.check(event), // throw to refuse
 });
 const contacts = createStore(context, CARI_CONTACT);
@@ -734,7 +690,6 @@ only when the whole upgrade worked:
 
 ```ts
 await backups.restore(path, {
-  password, // a 1.x backup taken with a password opens with it
   upgrade: async (databasePath, { legacyAttachments }) => {
     // the frozen v1–v21 steps and the contract migration, on this copy (closed when done);
     // the stored origin of this company (readLegacyOrigin) when the backup is of it;
@@ -852,14 +807,6 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
   keeps that key). `inspect` reads that key, `attachments` or `images`. Automatic
   backups rotate (`keepAuto`); a backup dated in the future is never deleted. A plain zip
   without ZIP64: up to 4 GiB per part and 65 535 parts.
-- **Backup password**: while the program's `password.get` gives one, every backup (automatic,
-  manual, the safety copies before a restore or a reset) is sealed: scrypt (N = 2^15, r = 8,
-  p = 3, OWASP's 32 MiB setting) derives the key from the password (NFC), each part is
-  compressed and sealed with AES-256-GCM under a random 96-bit IV with its name as additional
-  data, and the manifest records `encryption` (version, salt, parameters, a check seal, each
-  part's IV and tag). The manifest stays readable. A restore without the password fails with
-  `PASSWORD_REQUIRED`, a wrong one with `WRONG_PASSWORD` (told apart from damage by the check
-  seal), before anything changes; a backup taken without a password restores as before.
 - **Answers**: a failure crosses as `{ message, code }` only (no path, no SQL), plus `name`,
   `fields` and `details` for a package's `ServiceError`; the client rejects with a `DataError`
   that keeps them. The host's codes: `DATA_CORRUPT`, `DISK_FULL`, `READ_ONLY`,
@@ -871,13 +818,10 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
   (`DELETED`), a final document (`DOCUMENT_FINAL`) and a missing one (`NOT_FOUND`), writes
   only the fields that changed and rebuilds `search` when a search field changed. A ledger
   row's `update` or `remove` is a programmer's mistake (`TypeError`). Local columns change with
-  `setLocal` only, without `version` or `updated_at`. Sensitive columns are encrypted before
-  they reach the file or the journal (`table.column` bound as additional data) and decrypted
-  on the way out; a store over them needs a cipher. A sensitive column takes text or null
-  only: a bigint or bytes are refused (`TypeError`) before anything is written, so nothing
-  reaches the file in plain. A `json` column holds JSON text: an object, an array, a boolean
-  or a finite number is written as JSON (`true`, `12.5`), sealed when the column is sensitive;
-  what JSON would change without a word is refused anywhere in the value, at the top or
+  `setLocal` only, without `version` or `updated_at`. Every value is stored and journaled as
+  it is: there are no encrypted columns (the data stays on the customer's computer and its
+  backups). A `json` column holds JSON text: an object, an array, a boolean or a finite number
+  is written as JSON (`true`, `12.5`); what JSON would change without a word is refused anywhere in the value, at the top or
   nested (`TypeError` naming the column): a bigint, bytes (any typed array, a `Buffer`, an
   `ArrayBuffer`, a `DataView`), an invalid `Date`, an object that is neither plain nor has a
   `toJSON` (a `Map`, `Set`, `WeakMap`, `RegExp` or class instance), a function or symbol,
@@ -885,23 +829,8 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
   `Date`) is written as JSON writes it, and what the `toJSON` returns is held to the same
   rule (a `Map` or `NaN` from it is refused). An `undefined` field of an object is left out,
   as JSON does; it reads back the same (`undefined`). Any other column refuses an
-  object, a `Date` too (`TypeError`): JSON text is a json column's form only. A stored
-  value that does not open (another key, another column, a plain value written past the store) reads as `FIELD_UNREADABLE`. A soft delete is
+  object, a `Date` too (`TypeError`): JSON text is a json column's form only. A soft delete is
   one write instant: `deleted_at` equals `updated_at`.
-- **Digest columns** (data contract §13, "ayrı karma sütunla tam eşleşme"): a sensitive value
-  cannot be searched, so an exact-match lookup (a PIN, a fingerprint template) reads a keyed
-  digest column beside it. Declare it, never fill it:
-  `pin_digest: { type: "hash", nullable: true, digestOf: "pin" }` next to
-  `pin: { type: "text", nullable: true, sensitive: true }`. The store sets it on every write of
-  `pin` to `cipher.digest(pin, "<table>.pin")` (null for null) and refuses it as input; look up
-  with `store.list({ where: "pin_digest = ?", params: [cipher.digest(input, "<table>.pin")] })`.
-  The digest is HMAC-SHA-256 under a key derived from the file's field key, so it is bound to
-  that key: when a value moves to a file of another key (a `plainSensitive` archive restored
-  there), its digest must be made again or every lookup misses without an error.
-  `restoreDataArchive` does that for a declared digest column; a digest column kept by hand
-  keeps the source file's digest and is its owner's to rebuild. A digest column is local
-  exactly when its column is, and the context's cipher needs `digest` (`createFieldCipher`
-  gives it).
 - **Clock**: a context's clock starts after the journal's last instant, so the file's instants
   only grow even when the computer's clock is turned back; ids from `newId` only grow within
   a process (the 12-bit counter borrows the next millisecond).
@@ -941,10 +870,10 @@ network devices are; every row and every number arrives, and the journal verifie
 
 | Entry                        | Gzip    | Budget  |
 | ---------------------------- | ------- | ------- |
-| `@handijitcom/data`          | 24.7 kB | 25.5 kB |
+| `@handijitcom/data`          | 24.1 kB | 25 kB   |
 | `@handijitcom/data/sheet`    | 19.6 kB | 20.5 kB |
-| `@handijitcom/data/node`     | 26.2 kB | 27 kB   |
-| `@handijitcom/data/sqlite`   | 39.1 kB | 40 kB   |
+| `@handijitcom/data/node`     | 23.6 kB | 24.5 kB |
+| `@handijitcom/data/sqlite`   | 34.4 kB | 35.5 kB |
 | `@handijitcom/data/electron` | 3.0 kB  | 3.5 kB  |
 
 `npm run size` measures them, unminified with their comments. The pure entry has no side
@@ -974,9 +903,6 @@ install the newer build. The file is left as it is.
 not be written by this user: give the folder write permission or move it to a writable disk.
 The program can show the folder's path beside `DATA_TEXTS.host.readOnly`.
 
-**A restore fails with `PASSWORD_REQUIRED` or `WRONG_PASSWORD`.** The backup was taken with a
-password: pass it as `restore(path, { password })`. Without it the backup cannot be opened.
-
 **The file is damaged and there is no backup.** `backups.reset()` sets the damaged file aside
 (renamed, never deleted) and opens empty data.
 
@@ -984,15 +910,37 @@ password: pass it as `restore(path, { password })`. Without it the backup cannot
 a LAN screen, a sync): read it again and show both versions; `details.currentVersion` is the
 version now.
 
-**`createStore` throws "needs a field cipher".** The table has a sensitive column: pass
-`cipher: createFieldCipher(key)` to `createDataContext`; the key comes from the program's
-secret store (the operating system's, through Electron `safeStorage`).
-
 **A refusal arrives in the page as a bare `ServiceError`.** Pass the package's reviver in the
 client's `errors` (`{ CariError: (failure) => new CariError(…) }`); without one the name,
 code, fields and details are kept on a `ServiceError`.
 
 **Inside VS Code Electron behaves like Node.** `ELECTRON_RUN_AS_NODE=1` is set there.
+
+## Migrating from @handijitcom/data 1.0
+
+2.0.0 removes field encryption and the backup password (owner's decision, 2026-12-12): a Han
+Dijit desktop program's data lives on the customer's computer and in its backups, and every
+value, a TC kimlik no included, is a plain column like any other. Backups are always plain zip
+files. Nothing else changed.
+
+| Was (1.0.0)                                                                                                     | Now (2.0.0)                                                                                  |
+| --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `sensitive: true` on a column; `table.sensitiveColumns`                                                         | Removed: declare the column without it; its values are stored as given                       |
+| `digestOf` digest columns (`pin_digest`)                                                                        | Removed: look the value up in its own column, or keep a hash column by hand                  |
+| `createFieldCipher`, `generateFieldKey`, `isEncryptedValue`, `FieldCipher`                                      | Removed                                                                                      |
+| `createDataContext(db, { cipher })`, `context.cipher`                                                           | Removed: no key is passed or kept                                                            |
+| `exportDataArchive(context, tables, { plainSensitive })`; `ArchiveColumn.sensitive`                             | Removed: the archive holds every value as the file does                                      |
+| `KeyedUndoEntry.sealed`                                                                                         | Removed: `previous` holds the values as they were                                            |
+| `FIELD_UNREADABLE`, `ARCHIVE_KEY_MISMATCH`; `DATA_TEXTS.store.fieldUnreadable`, `archiveKeyMismatch`            | Removed                                                                                      |
+| `createBackupService({ password })`, `setPassword`, `hasPassword`                                               | Removed: backups are plain zip files                                                         |
+| `restore(path, { password })`, `inspect(path).encrypted`, `BackupManifest.encryption`, `BackupEncryption`       | Removed                                                                                      |
+| `PASSWORD_REQUIRED`, `WRONG_PASSWORD`; `DATA_TEXTS.backup.passwordRequired`, `wrongPassword`, `passwordWarning` | Removed                                                                                      |
+| `extractArchiveEntry(path, entry, target, mode, through)`                                                       | `extractArchiveEntry(path, entry, target, mode)`: the streams were for opening a sealed part |
+
+A file that 1.0.0 wrote with sensitive columns keeps its `enc:v1:` values as text; 2.0.0 does
+not open them. A backup 1.0.0 sealed with a password is not opened either: its database does
+not pass the full check before the swap, so a restore refuses it as `DAMAGED_BACKUP` and the
+data stays as it was.
 
 ## Migrating from @handijit/data
 
@@ -1012,8 +960,7 @@ same random calls of the pure and sheet entries identically, apart from the fixe
 | `canonicalJson` wrote a sparse array as invalid JSON and overflowed on a value that contains itself       | `TypeError` for both; every other value is written as before, so journal hashes stay                    |
 | `defineTable`, `missingRequired`, `carryMapping` and the service client read `Object.prototype` members   | Own properties only (`search: ["constructor"]` is refused, a field keyed `constructor` is not "mapped") |
 | A store column named `constructor`, `toString` or `__proto__` reached SQL                                 | `TypeError` naming the column                                                                           |
-| `purgeRecord`'s placeholder for a sensitive column was stored as plain text                               | Sealed like every sensitive value, its digest made from it                                              |
-| `applyKeyedRows` previewed rows with digest, local or bond columns, then the commit refused them          | Refused up front (`TypeError`), as blob columns were                                                    |
+| `applyKeyedRows` previewed rows with local or bond columns, then the commit refused them                  | Refused up front (`TypeError`), as blob columns were                                                    |
 | A bigint equal to the stored number counted as a change                                                   | Unchanged: no new version, no journal entry                                                             |
 | A failed `onOpen` or engine start left the file open and served                                           | The host closes what it opened; later requests repeat the failure                                       |
 | A damaged attachment left a restore half done (and a 1.x one came out as a bare `SheetError`)             | Every attachment is read whole first: `DAMAGED_BACKUP`, the data as it was                              |
@@ -1029,7 +976,7 @@ npm run bench  # after a build: the performance budgets above
 ```
 
 `CI=true npm run verify` runs the same with CI's settings. The package has unit tests only
-(860, 100 % of statements, branches, functions and lines): SQLite files live in a temporary
+(794, 100 % of statements, branches, functions and lines): SQLite files live in a temporary
 folder, file-system failures are injected through module mocks rather than permissions (so the
 suite runs the same as root in a Linux container), time is a fake clock, and Electron is a fake
 object passed in. What only a real Electron can show (a utility process started from both the

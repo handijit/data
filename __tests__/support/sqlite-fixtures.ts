@@ -5,18 +5,12 @@ import type { Row } from "../../lib/index";
 import {
   COMMON_COLUMNS_SQL,
   createDataContext,
-  createFieldCipher,
   migrateDataTables,
   SEARCH_COLUMN_SQL,
 } from "../../lib/sqlite";
 import type { DataContext, DataContextOptions } from "../../lib/sqlite";
 
-/** A field key of 32 fixed bytes. */
-export const KEY = new Uint8Array(32).fill(7);
-/** Another key, for "made with another key" cases. */
-export const OTHER_KEY = new Uint8Array(32).fill(9);
-
-/** An item: a main table with search, a business key, sensitive, digest, local, json and blob. */
+/** An item: a main table with search, a business key, local, json and blob columns. */
 export const ITEM = defineTable({
   name: "shop_item",
   prefix: "shop_",
@@ -26,19 +20,12 @@ export const ITEM = defineTable({
     code_key: { type: "text", businessKey: "code" },
     name: { type: "text" },
     note: { type: "text", nullable: true },
-    pin: { type: "text", nullable: true, sensitive: true },
-    pin_digest: { type: "hash", nullable: true, digestOf: "pin" },
+    pin: { type: "text", nullable: true },
     photo: { type: "blob", nullable: true },
     extra: { type: "json", nullable: true },
     active: { type: "boolean" },
     queue_id: { type: "integer", nullable: true, local: true },
-    secret: { type: "text", nullable: true, local: true, sensitive: true },
-    secret_digest: {
-      type: "hash",
-      nullable: true,
-      local: true,
-      digestOf: "secret",
-    },
+    secret: { type: "text", nullable: true, local: true },
     parent_id: { type: "id", nullable: true, references: "shop_item" },
   },
   search: ["code", "name", "note"],
@@ -70,7 +57,7 @@ export const DOC = defineTable({
   final: "number",
 });
 
-/** A table without sensitive columns, for a context without a cipher. */
+/** A table with one column. */
 export const TAG = defineTable({
   name: "shop_tag",
   prefix: "shop_",
@@ -95,13 +82,11 @@ CREATE TABLE shop_item (
   name TEXT NOT NULL,
   note TEXT,
   pin TEXT,
-  pin_digest TEXT,
   photo BLOB,
   extra TEXT,
   active INTEGER NOT NULL DEFAULT 1,
   queue_id INTEGER,
   secret TEXT,
-  secret_digest TEXT,
   parent_id TEXT,
   ${SEARCH_COLUMN_SQL}
 );
@@ -158,7 +143,6 @@ export const openShop = (
   const { clock: given, ...rest } = options;
   const clock = given ?? { time: START };
   const context = createDataContext(db, {
-    cipher: createFieldCipher(KEY),
     now: () => clock.time,
     ...rest,
   });

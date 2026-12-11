@@ -3,13 +3,12 @@ import { describe, expect, test, vi } from "vitest";
 import { DATA_TEXTS, isId } from "../../lib/index";
 import {
   createDataContext,
-  createFieldCipher,
   createStore,
   readNode,
   savepointTransaction,
 } from "../../lib/sqlite";
 import type { Transaction } from "../../lib/sqlite";
-import { ITEM, KEY, openDb, openShopDb, TAG } from "../support/sqlite-fixtures";
+import { ITEM, openDb, openShopDb, TAG } from "../support/sqlite-fixtures";
 import type { Rec } from "../support/sqlite-fixtures";
 
 const AT = Date.parse("2026-11-12T10:00:00.000Z");
@@ -23,7 +22,6 @@ describe("createDataContext", () => {
     expect(isId(context.nodeId)).toBe(true);
     expect(readNode(db)?.nodeId).toBe(context.nodeId);
     expect(context.actor()).toBeNull();
-    expect(context.cipher).toBeNull();
     expect(context.sample).toBe(false);
     expect(context.texts).toEqual(DATA_TEXTS.store);
     expect(context.beforeWrite({} as never)).toBeUndefined();
@@ -53,9 +51,8 @@ describe("createDataContext", () => {
     expect(tag.created_at).toBe("2026-12-01T00:00:00.003Z");
   });
 
-  test("should pass the actor, cipher, transaction, hook and texts on", () => {
+  test("should pass the actor, transaction, hook and texts on", () => {
     const db = openShopDb();
-    const cipher = createFieldCipher(KEY);
     const inner = savepointTransaction(db);
     let calls = 0;
     const transaction: Transaction = (work) => {
@@ -65,7 +62,6 @@ describe("createDataContext", () => {
     const beforeWrite = vi.fn();
     const context = createDataContext(db, {
       actor: () => "user-7",
-      cipher,
       transaction,
       now: () => AT,
       beforeWrite,
@@ -73,7 +69,6 @@ describe("createDataContext", () => {
     });
     expect(calls).toBe(1);
     expect(context.actor()).toBe("user-7");
-    expect(context.cipher).toBe(cipher);
     expect(context.transaction).toBe(transaction);
     expect(context.texts).toEqual({ ...DATA_TEXTS.store, notFound: "Yok" });
     const row = createStore<Rec>(context, ITEM).insert({

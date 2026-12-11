@@ -33,23 +33,16 @@ import {
   readSpreadsheet,
   writeZip,
 } from "../lib/sheet";
-import {
-  applyKeyedRows,
-  createFieldCipher,
-  createStore,
-  isEncryptedValue,
-  purgeRecord,
-} from "../lib/sqlite";
+import { applyKeyedRows, createStore } from "../lib/sqlite";
 import {
   backupFolders,
   backupService,
   damagePart,
   fixtureClient,
-  memoryPassword,
 } from "./support/backup-fixture";
 import type { BackupFolders } from "./support/backup-fixture";
 import { createFixtureHost, SAMPLE_SIZE } from "./support/fixture-engine";
-import { ITEM, KEY, openShop } from "./support/sqlite-fixtures";
+import { ITEM, openShop } from "./support/sqlite-fixtures";
 import type { Rec } from "./support/sqlite-fixtures";
 
 // Each bug found while moving @handijit/data 0.9.4 to @handijitcom/data 1.0.0, by the behaviour
@@ -300,38 +293,17 @@ describe("1.0.0", () => {
       }
     });
 
-    test("purgeRecord wrote an anonymize placeholder into a sensitive column in plain text", () => {
-      const { context, db } = openShop();
-      const items = createStore<Rec>(context, ITEM);
-      const row = items.insert({ ...item, pin: "1234" });
-      purgeRecord(context, {
-        table: ITEM,
-        id: row.id,
-        anonymize: { pin: "-" },
-      });
-      const stored = db
-        .prepare("SELECT pin, pin_digest FROM shop_item WHERE id = ?")
-        .get(row.id) as { pin: string; pin_digest: string | null };
-      expect(isEncryptedValue(stored.pin)).toBe(true);
-      expect(stored.pin_digest).toBe(
-        createFieldCipher(KEY).digest("-", "shop_item.pin")
-      );
-      // The row reads again; before, every read threw FIELD_UNREADABLE.
-      expect(items.get(row.id)?.pin).toBe("-");
-    });
-
-    test("a keyed import previewed a digest or local column the commit then refused", () => {
+    test("a keyed import previewed a local column the commit then refused", () => {
       const { context } = openShop();
       const items = createStore<Keyed>(context, ITEM);
       items.insert(item);
-      for (const column of ["pin_digest", "queue_id"])
-        expect(() =>
-          applyKeyedRows(items, {
-            key: "code_key",
-            rows: [{ code_key: "A", [column]: "1" }],
-            apply: false,
-          })
-        ).toThrow(`${column} is a`);
+      expect(() =>
+        applyKeyedRows(items, {
+          key: "code_key",
+          rows: [{ code_key: "A", queue_id: "1" }],
+          apply: false,
+        })
+      ).toThrow("queue_id is a local column");
     });
 
     test("a bigint equal to the stored number was written as a change", () => {
@@ -408,7 +380,7 @@ describe("1.0.0", () => {
     });
     afterEach(() => folders.remove());
 
-    const damagedPhotoBackup = async (password: string | null) => {
+    const damagedPhotoBackup = async () => {
       const data = fixtureClient(folders);
       await data.request({ type: "op", channel: "items:sample" });
       mkdirSync(folders.filesDirectory, { recursive: true });
@@ -421,9 +393,7 @@ describe("1.0.0", () => {
         channel: "items:set-image",
         input: { id: 1, image: PHOTO },
       });
-      const backups = backupService(folders, data, {
-        password: memoryPassword(password),
-      });
+      const backups = backupService(folders, data);
       const entry = await backups.create("manual");
       damagePart(entry.path, `gorseller/${PHOTO}`);
       await data.request({
@@ -438,33 +408,32 @@ describe("1.0.0", () => {
     // The attachments were read only after the data had been replaced: a damaged one left the
     // backup's database in place with the old photos, and a plain backup's damage came out as a
     // bare `SheetError` instead of the backup's sentence.
-    for (const password of [null, "parola"])
-      test(`a damaged attachment of a ${password === null ? "plain" : "sealed"} backup left the restore half done`, async () => {
-        const { data, backups, entry } = await damagedPhotoBackup(password);
-        const error = await backups
-          .restore(entry.path, password === null ? {} : { password })
-          .catch((caught: unknown) => caught);
-        expect(error).toBeInstanceOf(BackupError);
-        expect(error).toMatchObject({
-          code: "DAMAGED_BACKUP",
-          message: DATA_TEXTS.backup.damagedBackup,
-        });
-        await expect(
-          data.request({ type: "op", channel: "items:count" })
-        ).resolves.toBe(SAMPLE_SIZE + 1);
-        expect(readFileSync(join(folders.filesDirectory, PHOTO), "utf8")).toBe(
-          "current"
-        );
-        expect((await backups.list()).map((item) => item.kind)).toEqual([
-          "manual",
-        ]);
-        await data.stop();
+    test("a damaged attachment of a backup left the restore half done", async () => {
+      const { data, backups, entry } = await damagedPhotoBackup();
+      const error = await backups
+        .restore(entry.path)
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(BackupError);
+      expect(error).toMatchObject({
+        code: "DAMAGED_BACKUP",
+        message: DATA_TEXTS.backup.damagedBackup,
       });
+      await expect(
+        data.request({ type: "op", channel: "items:count" })
+      ).resolves.toBe(SAMPLE_SIZE + 1);
+      expect(readFileSync(join(folders.filesDirectory, PHOTO), "utf8")).toBe(
+        "current"
+      );
+      expect((await backups.list()).map((item) => item.kind)).toEqual([
+        "manual",
+      ]);
+      await data.stop();
+    });
 
     // A 1.x backup's damaged attachment, taken out for the upgrade, came out as a bare
     // `SheetError`.
     test("a damaged attachment of a 1.x backup came out as a bare SheetError", async () => {
-      const { data, backups, entry } = await damagedPhotoBackup(null);
+      const { data, backups, entry } = await damagedPhotoBackup();
       let upgraded = false;
       await expect(
         backups.restore(entry.path, {

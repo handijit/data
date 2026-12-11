@@ -10,7 +10,7 @@ import type {
 
 import type { SqlValue } from "./connection";
 import type { Store } from "./store";
-import { same, sealerOf } from "./store";
+import { same } from "./store";
 
 /** What one row of a keyed import did (or, in a preview, would do). */
 export type KeyedRowOutcome = {
@@ -41,14 +41,8 @@ export type KeyedUndoEntry = {
   action: "create" | "update";
   /** The record's version the import left; an undo runs only while it is still that one. */
   version: number;
-  /**
-   * For an update: the changed fields' values before it. A sensitive column's value is kept
-   * sealed (`enc:v1`, data contract §13), so the batch's undo JSON and the backups that carry
-   * it never hold it in plain; `sealed` names those columns.
-   */
+  /** For an update: the changed fields' values before it. */
   previous?: Record<string, unknown>;
-  /** The columns of `previous` whose values are sealed; absent when none is. */
-  sealed?: string[];
 };
 
 /** Options of `applyKeyedRows`. */
@@ -105,10 +99,8 @@ const stored = (value: unknown, type: string): unknown => {
  * a file with errors. Without `apply` nothing is written at all; with it every write goes
  * through the store (common columns, optimistic lock, journal) and answers the steps that take
  * it back (`undoKeyedEntry`). The report and the steps are what `createImportPipeline`'s
- * `process` returns. A key column must be a declared column that is not encrypted (a sensitive
- * column cannot be compared); rows may name declared columns only, and no blob column. A
- * sensitive column a row updates keeps its previous value in the undo step sealed, never in
- * plain (data contract §13); `undoKeyedEntry` opens it again.
+ * `process` returns. A key column must be a declared column; rows may name declared columns
+ * only, and no blob, local or bond column.
  */
 export const applyKeyedRows = (
   store: Store<Keyed>,
@@ -136,10 +128,6 @@ export const applyKeyedRows = (
       throw new TypeError(
         `applyKeyedRows: ${column} is not a column of ${table}`
       );
-    if (spec.sensitive === true)
-      throw new TypeError(
-        `applyKeyedRows: ${column} is encrypted and cannot find a record`
-      );
   }
   for (const row of rows)
     for (const column of Object.keys(row)) {
@@ -152,34 +140,16 @@ export const applyKeyedRows = (
         throw new TypeError(
           `applyKeyedRows: ${column} is a blob column; a keyed import does not write it`
         );
-      // The store refuses these on an update (and a digest on an insert too): refused before
-      // the preview, so a preview never promises a write the commit cannot make.
+      // The store refuses these on an update: refused before the preview, so a preview never
+      // promises a write the commit cannot make.
       const kind =
-        spec.digestOf !== undefined
-          ? "digest"
-          : spec.local === true
-            ? "local"
-            : spec.link === true
-              ? "bond"
-              : null;
+        spec.local === true ? "local" : spec.link === true ? "bond" : null;
       if (kind !== null)
         throw new TypeError(
           `applyKeyedRows: ${column} is a ${kind} column; a keyed import does not write it`
         );
     }
   const where = keys.map((column) => `${column} = ?`).join(" AND ");
-  const sealer = sealerOf(store);
-  if (
-    sealer === undefined &&
-    rows.some((row) =>
-      Object.keys(row).some(
-        (column) => (specOf(column) as ColumnSpec).sensitive === true
-      )
-    )
-  )
-    throw new TypeError(
-      `applyKeyedRows: ${table} has sensitive columns and the store cannot keep their previous values sealed; use a store createStore made`
-    );
 
   const outcomes: KeyedRowOutcome[] = [];
   const undo: KeyedUndoEntry[] = [];
@@ -259,7 +229,6 @@ export const applyKeyedRows = (
     }
     const patch: Record<string, unknown> = {};
     const previous: Record<string, unknown> = {};
-    const sealed: string[] = [];
     for (const [column, value] of Object.entries(row)) {
       if (value === undefined) continue;
       const before = current[column];
@@ -267,13 +236,7 @@ export const applyKeyedRows = (
       const after = stored(value, spec.type);
       if (same(before, after)) continue;
       patch[column] = value;
-      if (spec.sensitive === true) {
-        previous[column] = (sealer as NonNullable<typeof sealer>).seal(
-          column,
-          before as SqlValue
-        );
-        sealed.push(column);
-      } else previous[column] = before;
+      previous[column] = before;
     }
     if (Object.keys(patch).length === 0) {
       outcome("unchanged", current.id);
@@ -290,7 +253,6 @@ export const applyKeyedRows = (
         action: "update",
         version: updated.version,
         previous,
-        ...(sealed.length === 0 ? {} : { sealed }),
       });
     }
     outcome("update", current.id);
@@ -314,7 +276,7 @@ export const applyKeyedRows = (
 /**
  * Takes one keyed import step back (the pipeline's `undo`): an added record is soft-deleted, an
  * updated one gets its previous values again, each through the store and only while the record
- * is still the version the import left (a sealed value opened first). A record changed or
+ * is still the version the import left. A record changed or
  * deleted since is skipped with the reason, never overwritten.
  */
 export const undoKeyedEntry = (
@@ -340,21 +302,14 @@ export const undoKeyedEntry = (
   }
   if (entry.action === "create")
     store.remove(entry.recordId, entry.version, { reason });
-  else {
-    const previous: Record<string, unknown> = { ...entry.previous };
-    if (entry.sealed !== undefined && entry.sealed.length > 0) {
-      const sealer = sealerOf(store);
-      if (sealer === undefined)
-        throw new TypeError(
-          `undoKeyedEntry: the step holds sealed values and the store cannot open them; use a store createStore made`
-        );
-      for (const column of entry.sealed)
-        previous[column] = sealer.open(
-          column,
-          previous[column] as string | null
-        );
-    }
-    store.update(entry.recordId, entry.version, previous, { reason });
-  }
+  else
+    store.update(
+      entry.recordId,
+      entry.version,
+      { ...entry.previous },
+      {
+        reason,
+      }
+    );
   return { done: 1, skipped: [] };
 };

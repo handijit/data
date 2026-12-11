@@ -3,7 +3,6 @@ import type { DataTexts, Row, TableDefinition } from "@handijitcom/data";
 
 import type { SqlConnection, Transaction } from "./connection";
 import { savepointTransaction } from "./connection";
-import type { FieldCipher } from "./field-cipher";
 import type { Journal } from "./journal";
 import { createJournal } from "./journal";
 import { ensureNode } from "./node-record";
@@ -22,8 +21,6 @@ export type WriteEvent = {
 export type DataContextOptions = {
   /** The signed-in user the journal names (a local user id); null for the system. */
   actor?: () => string | null;
-  /** The file's field cipher; needed by a store over a table with sensitive columns. */
-  cipher?: FieldCipher | null;
   /** The host's transaction helper (`openDatabase`'s `transaction`); default savepoints. */
   transaction?: Transaction;
   /** The clock in milliseconds; default `Date.now()`. */
@@ -42,7 +39,6 @@ export type DataContext = {
   readonly now: () => string;
   readonly nodeId: string;
   readonly actor: () => string | null;
-  readonly cipher: FieldCipher | null;
   readonly journal: Journal;
   readonly beforeWrite: (event: WriteEvent) => void;
   readonly texts: DataTexts["store"];
@@ -78,7 +74,6 @@ export const createDataContext = (
       now,
       nodeId: node.nodeId,
       actor,
-      cipher: options.cipher ?? null,
       journal: createJournal(db, { now, nodeId: node.nodeId, actor }),
       beforeWrite: options.beforeWrite ?? (() => undefined),
       texts: { ...DATA_TEXTS.store, ...options.texts },

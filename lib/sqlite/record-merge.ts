@@ -1,5 +1,5 @@
 import { DATA_TABLES } from "@handijitcom/data";
-import type { ColumnSpec, TableDefinition } from "@handijitcom/data";
+import type { TableDefinition } from "@handijitcom/data";
 
 import { identifier } from "./connection";
 import type { DataContext } from "./context";
@@ -109,51 +109,6 @@ export const mergedId = (
   }
 };
 
-/** The cipher a purge of a sensitive placeholder needs; a context without one cannot seal it. */
-const cipherOf = (
-  context: DataContext,
-  table: TableDefinition,
-  column: string
-): NonNullable<DataContext["cipher"]> => {
-  if (context.cipher === null)
-    throw new TypeError(
-      `purgeRecord: ${table.name}.${column} is sensitive; the context needs a field cipher to seal its placeholder`
-    );
-  return context.cipher;
-};
-
-/** A placeholder for a sensitive column, sealed as the store seals it (`<table>.<column>`). */
-const sealedPlaceholder = (
-  context: DataContext,
-  table: TableDefinition,
-  column: string,
-  value: string | number
-): string => {
-  if (typeof value !== "string")
-    throw new TypeError(
-      `purgeRecord: ${table.name}.${column} is sensitive and takes text or null`
-    );
-  return cipherOf(context, table, column).encrypt(
-    value,
-    `${table.name}.${column}`
-  );
-};
-
-/** The digest of a sensitive placeholder, as the store makes it. */
-const placeholderDigest = (
-  context: DataContext,
-  table: TableDefinition,
-  column: string,
-  value: string
-): string => {
-  const cipher = cipherOf(context, table, column);
-  if (typeof cipher.digest !== "function")
-    throw new TypeError(
-      `purgeRecord: ${table.name} has digest columns; the context's field cipher needs digest`
-    );
-  return cipher.digest(value, `${table.name}.${column}`);
-};
-
 /** Options of `purgeRecord`. */
 export type PurgeOptions = {
   table: TableDefinition;
@@ -168,8 +123,7 @@ export type PurgeOptions = {
 
 /**
  * Destroys a record (data contract §9.5: KVKK disposal, with the authorised user's approval in
- * the privacy package): the row is deleted (or its personal columns emptied with `anonymize`, a
- * digest column of an emptied column emptied with it, data contract §13), its
+ * the privacy package): the row is deleted (or its personal columns emptied with `anonymize`), its
  * earlier journal entries lose their values (`journal.redact`; the chain still verifies), the
  * journal gets a `purge` entry without personal data, and `data_tombstone` a row the sync
  * carries so every node destroys it too. One transaction.
@@ -182,21 +136,10 @@ export const purgeRecord = (
     const { table, id, anonymize } = options;
     const name = identifier(table.name, "table name");
     const key = identifier(table.key[0] as string, "column name");
-    // A digest column (`digestOf`) of an emptied column goes with it: it is that value's too.
-    const emptied: Record<string, string | number | null> | undefined =
-      anonymize === undefined ? undefined : { ...anonymize };
-    if (emptied !== undefined)
-      for (const [column, spec] of Object.entries(table.columns))
-        if (
-          spec.digestOf !== undefined &&
-          Object.hasOwn(emptied, spec.digestOf) &&
-          !Object.hasOwn(emptied, column)
-        )
-          emptied[column] = null;
-    if (emptied === undefined)
+    if (anonymize === undefined)
       context.db.prepare(`DELETE FROM ${name} WHERE ${key} = ?`).run(id);
     else {
-      const columns = Object.keys(emptied).map((column) => {
+      const columns = Object.keys(anonymize).map((column) => {
         if (!Object.hasOwn(table.columns, column))
           throw new TypeError(
             `purgeRecord: ${table.name} has no column ${column}`
@@ -205,22 +148,9 @@ export const purgeRecord = (
       });
       if (columns.length === 0)
         throw new TypeError("purgeRecord: anonymize names no column");
-      // A sensitive column never holds plain text (data contract §13): a placeholder is sealed
-      // as the store seals it, and a digest column emptied with it is made from it instead.
-      const values = Object.entries(emptied).map(([column, value]) => {
-        const spec = table.columns[column] as ColumnSpec;
-        if (spec.sensitive === true && value !== null)
-          return sealedPlaceholder(context, table, column, value);
-        const source = spec.digestOf;
-        const placeholder = source === undefined ? null : emptied[source];
-        return typeof placeholder === "string" &&
-          !Object.hasOwn(anonymize as object, column)
-          ? placeholderDigest(context, table, source as string, placeholder)
-          : value;
-      });
       context.db
         .prepare(`UPDATE ${name} SET ${columns.join(", ")} WHERE ${key} = ?`)
-        .run(...values, id);
+        .run(...Object.values(anonymize), id);
     }
     const at = context.now();
     context.journal.redact(table.name, id);
@@ -230,7 +160,7 @@ export const purgeRecord = (
       op: "purge",
       version: null,
       changes:
-        emptied === undefined ? {} : { anonymized: Object.keys(emptied) },
+        anonymize === undefined ? {} : { anonymized: Object.keys(anonymize) },
       reason: options.reason ?? null,
     });
     if (table.syncable)

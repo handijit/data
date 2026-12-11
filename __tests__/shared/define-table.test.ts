@@ -27,10 +27,7 @@ describe("defineTable", () => {
           code_key: { type: "text", businessKey: "code" },
           barcode: { type: "text", nullable: true, businessKey: true },
           name: { type: "text" },
-          tckn: { type: "text", nullable: true, sensitive: true },
-          pin: { type: "text", sensitive: true },
-          pin_digest: { type: "hash", digestOf: "pin" },
-          pin_digest_n: { type: "hash", nullable: true, digestOf: "tckn" },
+          tckn: { type: "text", nullable: true },
           balance: { type: "integer", scale: "kurus" },
           queue_id: { type: "integer", nullable: true, local: true },
           group_id: { type: "id", nullable: true, references: "cari_group" },
@@ -49,7 +46,6 @@ describe("defineTable", () => {
       key: ["id"],
       search: ["code", "name"],
       localColumns: ["queue_id"],
-      sensitiveColumns: ["tckn", "pin"],
       linkColumns: [],
     });
     expect(Object.keys(columnsOf(table))).toEqual([
@@ -252,11 +248,6 @@ describe("defineTable", () => {
       "column n: a scale is one of",
     ],
     [
-      "a sensitive integer",
-      main({ columns: { n: { type: "integer", sensitive: true } } }),
-      "column n: a sensitive column is text or json",
-    ],
-    [
       "a local column of an auxiliary table",
       {
         name: "x_q",
@@ -298,13 +289,6 @@ describe("defineTable", () => {
       "a business key is a text column",
     ],
     [
-      "a sensitive business key",
-      main({
-        columns: { k: { type: "text", businessKey: true, sensitive: true } },
-      }),
-      "a business key is a text column",
-    ],
-    [
       "a local business key",
       main({
         columns: { k: { type: "text", businessKey: true, local: true } },
@@ -316,16 +300,6 @@ describe("defineTable", () => {
       main({
         columns: {
           c: { type: "integer" },
-          k: { type: "text", businessKey: "c" },
-        },
-      }),
-      "a business key is a text column",
-    ],
-    [
-      "a business key folding a sensitive column",
-      main({
-        columns: {
-          c: { type: "text", sensitive: true },
           k: { type: "text", businessKey: "c" },
         },
       }),
@@ -352,119 +326,9 @@ describe("defineTable", () => {
       "a business key is a text column",
     ],
     [
-      "a digest of no column",
-      main({ columns: { d: { type: "hash", digestOf: "pin" } } }),
-      "column d: digestOf names the sensitive text column it digests",
-    ],
-    [
-      "a digest of a plain column",
-      main({
-        columns: {
-          pin: { type: "text" },
-          d: { type: "hash", digestOf: "pin" },
-        },
-      }),
-      "digestOf names the sensitive text column",
-    ],
-    [
-      "a digest of a sensitive json column",
-      main({
-        columns: {
-          pin: { type: "json", sensitive: true },
-          d: { type: "hash", digestOf: "pin" },
-        },
-      }),
-      "digestOf names the sensitive text column",
-    ],
-    [
-      "a digest named by something that is not text",
-      main({
-        columns: {
-          pin: { type: "text", sensitive: true },
-          d: { type: "hash", digestOf: 1 as never },
-        },
-      }),
-      "digestOf names the sensitive text column",
-    ],
-    [
-      "a digest that is not a hash",
-      main({
-        columns: {
-          pin: { type: "text", sensitive: true },
-          d: { type: "text", digestOf: "pin" },
-        },
-      }),
-      "a digest column is a hash column, neither a bond nor a reference",
-    ],
-    [
-      "a digest that is a reference",
-      main({
-        columns: {
-          pin: { type: "text", sensitive: true },
-          d: { type: "hash", digestOf: "pin", references: "x_y" },
-        },
-      }),
-      "a digest column is a hash column",
-    ],
-    [
-      "a digest that is a bond",
-      {
-        name: "x_m",
-        prefix: "x_",
-        class: "ledger",
-        columns: {
-          pin: { type: "text", sensitive: true },
-          d: { type: "hash", nullable: true, link: true, digestOf: "pin" },
-        },
-      },
-      "a digest column is a hash column",
-    ],
-    [
-      "a digest local apart from its column",
-      main({
-        columns: {
-          pin: { type: "text", sensitive: true, local: true },
-          d: { type: "hash", digestOf: "pin" },
-        },
-      }),
-      "a digest column is local exactly when the column it digests is",
-    ],
-    [
-      "a digest that may not be empty over a column that may",
-      main({
-        columns: {
-          pin: { type: "text", sensitive: true, nullable: true },
-          d: { type: "hash", digestOf: "pin" },
-        },
-      }),
-      "its column may be empty, so the digest column is nullable",
-    ],
-    [
-      "a digest in a table without common columns",
-      {
-        name: "x_c",
-        prefix: "x_",
-        class: "content",
-        columns: {
-          hash: { type: "hash" },
-          pin: { type: "text", sensitive: true },
-          d: { type: "hash", digestOf: "pin" },
-        },
-      },
-      "only tables with common columns keep a digest column",
-    ],
-    [
       "a search over no column",
       main({ search: ["code"] }),
       "search names code, which is not a column",
-    ],
-    [
-      "a search over a sensitive column",
-      main({
-        columns: { t: { type: "text", sensitive: true } },
-        search: ["t"],
-      }),
-      "search names t, which is sensitive and never searched",
     ],
     [
       "a search over a local column",

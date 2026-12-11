@@ -1,11 +1,8 @@
 import { describe, expect, test } from "vitest";
 
-import { defineTable, newId } from "../../lib/index";
+import { newId } from "../../lib/index";
 import {
-  createDataContext,
-  createFieldCipher,
   createStore,
-  isEncryptedValue,
   mergedId,
   mergeRecords,
   purgeRecord,
@@ -14,12 +11,9 @@ import {
   codeOf,
   DOC,
   ITEM,
-  KEY,
   MOVE,
   openShop,
-  openShopDb,
   QUEUE,
-  TAG,
 } from "../support/sqlite-fixtures";
 import type { Rec } from "../support/sqlite-fixtures";
 
@@ -250,7 +244,7 @@ describe("purgeRecord", () => {
     ]);
   });
 
-  test("should anonymize instead, emptying a digest with its column", () => {
+  test("should anonymize instead", () => {
     const { context, db } = openShop();
     const items = createStore<Rec>(context, ITEM);
     const row = items.insert(item("A", { name: "Ayşe", pin: "1234" }));
@@ -262,11 +256,10 @@ describe("purgeRecord", () => {
     expect(items.get(row.id)).toMatchObject({
       name: "Silinmiş kişi",
       pin: null,
-      pin_digest: null,
       version: 1,
     });
     expect(context.journal.read({ rowId: row.id }).at(-1)?.changes).toEqual({
-      anonymized: ["name", "pin", "pin_digest"],
+      anonymized: ["name", "pin"],
     });
     expect(
       (
@@ -275,69 +268,6 @@ describe("purgeRecord", () => {
         }
       ).n
     ).toBe(1);
-  });
-
-  test("should keep a digest column the caller names itself", () => {
-    const { context } = openShop();
-    const items = createStore<Rec>(context, ITEM);
-    const row = items.insert(item("A", { pin: "1234" }));
-    purgeRecord(context, {
-      table: ITEM,
-      id: row.id,
-      anonymize: { pin: null, pin_digest: "0".repeat(64) },
-    });
-    expect(items.get(row.id)?.pin_digest).toBe("0".repeat(64));
-  });
-
-  test("should seal a sensitive placeholder and make its digest, never writing plain text", () => {
-    const { context, db } = openShop();
-    const items = createStore<Rec>(context, ITEM);
-    const row = items.insert(item("A", { pin: "1234" }));
-    purgeRecord(context, {
-      table: ITEM,
-      id: row.id,
-      anonymize: { pin: "****" },
-    });
-    const stored = db
-      .prepare("SELECT pin, pin_digest FROM shop_item WHERE id = ?")
-      .get(row.id) as { pin: string; pin_digest: string };
-    expect(isEncryptedValue(stored.pin)).toBe(true);
-    const cipher = createFieldCipher(KEY);
-    expect(stored.pin_digest).toBe(cipher.digest("****", "shop_item.pin"));
-    expect(items.get(row.id)?.pin).toBe("****");
-  });
-
-  test("should refuse a sensitive placeholder it cannot seal", () => {
-    const { context } = openShop();
-    const items = createStore<Rec>(context, ITEM);
-    const row = items.insert(item("A", { pin: "1234" }));
-    expect(() =>
-      purgeRecord(context, {
-        table: ITEM,
-        id: row.id,
-        anonymize: { pin: 0 },
-      })
-    ).toThrow("purgeRecord: shop_item.pin is sensitive and takes text or null");
-    const bare = createDataContext(context.db, { cipher: null });
-    expect(() =>
-      purgeRecord(bare, { table: ITEM, id: row.id, anonymize: { pin: "x" } })
-    ).toThrow(
-      "purgeRecord: shop_item.pin is sensitive; the context needs a field cipher to seal its placeholder"
-    );
-    const { encrypt, decrypt } = createFieldCipher(KEY);
-    const noDigest = createDataContext(context.db, {
-      cipher: { encrypt, decrypt },
-    });
-    expect(() =>
-      purgeRecord(noDigest, {
-        table: ITEM,
-        id: row.id,
-        anonymize: { pin: "x" },
-      })
-    ).toThrow(
-      "purgeRecord: shop_item has digest columns; the context's field cipher needs digest"
-    );
-    expect(items.get(row.id)?.pin).toBe("1234");
   });
 
   test("should refuse an unknown column and an empty anonymize", () => {
@@ -378,33 +308,5 @@ describe("purgeRecord", () => {
       rowId: "3",
       reason: null,
     });
-  });
-
-  test("should purge a table without sensitive columns in a context without a cipher", () => {
-    const context = createDataContext(openShopDb(), { cipher: null });
-    const tag = createStore<Rec>(context, TAG).insert({ label: "Ayşe" });
-    purgeRecord(context, { table: TAG, id: tag.id, anonymize: { label: "—" } });
-    expect(createStore<Rec>(context, TAG).get(tag.id)?.label).toBe("—");
-  });
-
-  test("should anonymize a sensitive json column with a sealed placeholder", () => {
-    const VAULT = defineTable({
-      name: "shop_vault",
-      prefix: "shop_",
-      class: "main",
-      columns: { data: { type: "json", sensitive: true } },
-    });
-    const { context, db } = openShop();
-    db.exec(
-      "CREATE TABLE shop_vault (id TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, data TEXT NOT NULL)"
-    );
-    const vault = createStore<Rec>(context, VAULT);
-    const row = vault.insert({ data: { tckn: "10000000146" } });
-    purgeRecord(context, {
-      table: VAULT,
-      id: row.id,
-      anonymize: { data: "{}" },
-    });
-    expect(vault.get(row.id)?.data).toBe("{}");
   });
 });

@@ -11,21 +11,16 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { BackupError, DATA_TEXTS } from "../../lib/index";
+import { DATA_TEXTS } from "../../lib/index";
 import type { DataRequest } from "../../lib/index";
 import { createBackupService } from "../../lib/node";
-import { listZip } from "../../lib/sheet";
+import { extractZip, listZip, writeZip } from "../../lib/sheet";
 import {
   backupFolders,
   backupService,
-  damagePart,
   fixtureClient,
-  memoryPassword,
   memorySettings,
   PROGRAM,
-  withManifest,
-  flipped,
-  rewriteBackup,
   type BackupFolders,
 } from "../support/backup-fixture";
 import { SAMPLE_SIZE } from "../support/fixture-engine";
@@ -45,7 +40,7 @@ const PHOTO_BYTES = Buffer.from("jpeg-bytes ".repeat(40));
 const fsError = (code: string): Error =>
   Object.assign(new Error(`${code}: refused`), { code });
 
-describe("the backup service's password, reset and failures", () => {
+describe("the backup service's reset and failures", () => {
   let folders: BackupFolders;
   beforeEach(() => {
     folders = backupFolders();
@@ -71,204 +66,6 @@ describe("the backup service's password, reset and failures", () => {
 
   const leftovers = (): string[] =>
     readdirSync(folders.backupDirectory).filter((name) => name.startsWith("."));
-
-  test("should seal every part but the manifest under the password, and open it with that password only", async () => {
-    const data = await filled();
-    const password = memoryPassword();
-    const backups = backupService(folders, data, { password });
-    expect(await backups.hasPassword()).toBe(false);
-    await backups.setPassword("Gizli Söz");
-    expect(await backups.hasPassword()).toBe(true);
-    const entry = await backups.create("manual");
-    const zip = readFileSync(entry.path);
-    const parts = listZip(zip);
-    expect([...parts.keys()]).toEqual([
-      "manifest.json",
-      "veri.db",
-      `gorseller/${PHOTO}`,
-    ]);
-    // Sealed parts are stored as they are: ciphertext does not compress.
-    expect(parts.get("veri.db")?.method).toBe(0);
-    expect(parts.get(`gorseller/${PHOTO}`)?.method).toBe(0);
-    expect(zip.includes(Buffer.from("SQLite format 3"))).toBe(false);
-    const inspected = await backups.inspect(entry.path);
-    expect(inspected.encrypted).toBe(true);
-    expect(inspected.manifest.encryption).toMatchObject({
-      version: 1,
-      cipher: "aes-256-gcm",
-      kdf: { name: "scrypt", N: 1024, r: 8, p: 3 },
-    });
-
-    await data.request({
-      type: "op",
-      channel: "items:add",
-      input: { name: "Yeni" },
-    });
-    for (const missing of [undefined, ""])
-      await expect(
-        backups.restore(
-          entry.path,
-          missing === undefined ? {} : { password: missing }
-        )
-      ).rejects.toMatchObject({
-        code: "PASSWORD_REQUIRED",
-        message: DATA_TEXTS.backup.passwordRequired,
-      });
-    const wrong = await backups
-      .restore(entry.path, { password: "gizli söz" })
-      .catch((error: unknown) => error);
-    expect(wrong).toBeInstanceOf(BackupError);
-    expect(wrong).toMatchObject({
-      code: "WRONG_PASSWORD",
-      message: DATA_TEXTS.backup.wrongPassword,
-    });
-    expect(await count(data)).toBe(SAMPLE_SIZE + 1);
-
-    writeFileSync(join(folders.filesDirectory, PHOTO), "başka");
-    await expect(
-      backups.restore(entry.path, { password: "Gizli Söz" })
-    ).resolves.toMatchObject({ items: SAMPLE_SIZE, health: "ok" });
-    expect(await count(data)).toBe(SAMPLE_SIZE);
-    expect(readFileSync(join(folders.filesDirectory, PHOTO))).toEqual(
-      PHOTO_BYTES
-    );
-    // The safety copy before the restore was sealed too.
-    const safety = (await backups.list()).find(
-      (item) => item.kind === "before-restore"
-    );
-    expect((await backups.inspect(safety?.path as string)).encrypted).toBe(
-      true
-    );
-    expect(leftovers()).toEqual([]);
-
-    await backups.setPassword(null);
-    expect(await backups.hasPassword()).toBe(false);
-    expect(
-      (await backups.inspect((await backups.create("manual")).path)).encrypted
-    ).toBe(false);
-    await data.stop();
-  });
-
-  test("should take an empty stored password for none, and refuse an empty new one or a missing store", async () => {
-    const data = fixtureClient(folders);
-    const backups = backupService(folders, data, {
-      password: memoryPassword(""),
-    });
-    expect(await backups.hasPassword()).toBe(false);
-    await expect(backups.setPassword("")).rejects.toThrow(
-      "A backup password cannot be empty; pass null to remove it"
-    );
-    const without = backupService(folders, data);
-    expect(await without.hasPassword()).toBe(false);
-    await expect(without.setPassword("x")).rejects.toThrow(
-      "This backup service has no password store: pass the password option"
-    );
-    // A store whose `get` answers asynchronously.
-    const asynchronous = backupService(folders, data, {
-      password: { ...memoryPassword(), get: () => Promise.resolve("p") },
-    });
-    expect(await asynchronous.hasPassword()).toBe(true);
-    await data.stop();
-  });
-
-  test("should name a sealed backup from a newer format NEWER_BACKUP and a broken seal DAMAGED_BACKUP, before anything changes", async () => {
-    const data = await filled();
-    const backups = backupService(folders, data, {
-      password: memoryPassword("p"),
-    });
-    const entry = await backups.create("manual");
-    const target = (name: string) => join(folders.root, name);
-    const newer = withManifest(
-      entry.path,
-      target("newer.yedek"),
-      (manifest) => ({
-        ...manifest,
-        encryption: {
-          ...(manifest.encryption as object),
-          version: 2,
-        },
-      })
-    );
-    await expect(
-      backups.restore(newer, { password: "p" })
-    ).rejects.toMatchObject({
-      code: "NEWER_BACKUP",
-      message: DATA_TEXTS.backup.newerBackup,
-    });
-    const crafted = withManifest(
-      entry.path,
-      target("kdf.yedek"),
-      (manifest) => ({
-        ...manifest,
-        encryption: {
-          ...(manifest.encryption as object),
-          kdf: { name: "scrypt", salt: "", N: 2 ** 30, r: 8, p: 1 },
-        },
-      })
-    );
-    await expect(
-      backups.restore(crafted, { password: "p" })
-    ).rejects.toMatchObject({ code: "DAMAGED_BACKUP" });
-    const unlisted = withManifest(
-      entry.path,
-      target("parts.yedek"),
-      (manifest) => ({
-        ...manifest,
-        encryption: { ...(manifest.encryption as object), parts: {} },
-      })
-    );
-    await expect(
-      backups.restore(unlisted, { password: "p" })
-    ).rejects.toMatchObject({
-      code: "DAMAGED_BACKUP",
-      message: DATA_TEXTS.backup.damagedBackup,
-    });
-
-    // A sealed photo whose bytes changed, its CRC made to match: only the seal finds it.
-    const photo = `gorseller/${PHOTO}`;
-    const resealed = rewriteBackup(entry.path, target("photo.yedek"), (part) =>
-      part.name === photo ? flipped(part.data) : part.data
-    );
-    await expect(
-      backups.restore(resealed, { password: "p" })
-    ).rejects.toMatchObject({ code: "DAMAGED_BACKUP" });
-    // A photo the seal's list does not name.
-    const unnamed = withManifest(
-      entry.path,
-      target("unnamed.yedek"),
-      (manifest) => {
-        const encryption = manifest.encryption as {
-          parts: Record<string, unknown>;
-        };
-        return {
-          ...manifest,
-          encryption: {
-            ...encryption,
-            parts: { "veri.db": encryption.parts["veri.db"] },
-          },
-        };
-      }
-    );
-    await expect(
-      backups.restore(unnamed, { password: "p" })
-    ).rejects.toMatchObject({ code: "DAMAGED_BACKUP" });
-
-    // A sealed database whose bytes changed.
-    const tampered = target("tampered.yedek");
-    writeFileSync(tampered, readFileSync(entry.path));
-    damagePart(tampered, "veri.db");
-    await data.request({
-      type: "op",
-      channel: "items:add",
-      input: { name: "Yeni" },
-    });
-    await expect(
-      backups.restore(tampered, { password: "p" })
-    ).rejects.toMatchObject({ code: "DAMAGED_BACKUP" });
-    expect(await count(data)).toBe(SAMPLE_SIZE + 1);
-    expect(leftovers()).toEqual([]);
-    await data.stop();
-  });
 
   test("should back sound data up before a reset, and reset damaged data without a copy", async () => {
     const data = await filled();
@@ -298,6 +95,38 @@ describe("the backup service's password, reset and failures", () => {
     await expect(again.reset()).resolves.toMatchObject({ health: "ok" });
     expect(await again.list()).toHaveLength(1);
     await damaged.stop();
+  });
+
+  test("should refuse a backup 1.0.0 sealed with a password as damaged and keep the data as it was", async () => {
+    const data = await filled();
+    const backups = backupService(folders, data);
+    const entry = await backups.create("manual");
+    const zip = readFileSync(entry.path);
+    const manifest = JSON.parse(
+      extractZip(zip, listZip(zip).get("manifest.json") as never).toString(
+        "utf8"
+      )
+    ) as Record<string, unknown>;
+    const sealed = join(folders.root, "muhurlu.yedek");
+    writeFileSync(
+      sealed,
+      writeZip([
+        {
+          name: "manifest.json",
+          data: new TextEncoder().encode(
+            JSON.stringify({ ...manifest, encryption: { version: 1 } })
+          ),
+        },
+        // What 1.0.0 wrote: AES-256-GCM ciphertext, no SQLite header.
+        { name: "veri.db", data: new Uint8Array(8192).fill(0xa7) },
+      ])
+    );
+    await expect(backups.restore(sealed)).rejects.toMatchObject({
+      code: "DAMAGED_BACKUP",
+    });
+    // The full check before the swap finds it; the data stays as it was.
+    await expect(count(data)).resolves.toBe(SAMPLE_SIZE);
+    await data.stop();
   });
 
   test("should keep the replaced file aside when the data's manifest cannot be read", async () => {

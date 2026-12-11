@@ -1,11 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { createTableRegistry, DataError } from "../../lib/index";
-import {
-  createStore,
-  createUndoStack,
-  isEncryptedValue,
-} from "../../lib/sqlite";
+import { createStore, createUndoStack } from "../../lib/sqlite";
 import {
   CONTACT,
   DOCUMENT,
@@ -55,7 +51,7 @@ const codeOf = (work: () => unknown): unknown => {
 };
 
 describe("createUndoStack (data contract §9.3)", () => {
-  test("takes a field change back from the journal, sensitive, bytes and json included, newest step first", () => {
+  test("takes a field change back from the journal, bytes and json included, newest step first", () => {
     const { undo, contacts, db } = setup();
     const row = undo.track("Cari kart eklendi", () => contacts.insert(input));
     undo.track("Cari kart düzenlendi", () =>
@@ -79,11 +75,10 @@ describe("createUndoStack (data contract §9.3)", () => {
       active: 1,
       search: "c00001 ayse isik",
     });
-    // The value went back encrypted, as every sensitive write does.
     const raw = db.prepare("SELECT tckn FROM cari_contact").get() as {
       tckn: string;
     };
-    expect(isEncryptedValue(raw.tckn)).toBe(true);
+    expect(raw.tckn).toBe("10000000146");
     // The reverse write is journaled with its reason.
     const last = undo.steps().length;
     expect(last).toBe(1);

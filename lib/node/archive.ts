@@ -28,7 +28,7 @@ import {
 
 /**
  * A part of an archive: bytes in memory, or a file streamed from disk. `stored`: written as it
- * is, without deflating (bytes that do not compress, such as a sealed part).
+ * is, without deflating (bytes that do not compress).
  */
 export type ArchiveInput =
   | { name: string; data: Uint8Array; stored?: boolean }
@@ -242,15 +242,11 @@ const dataStart = async (path: string, entry: ZipEntry): Promise<number> => {
   }
 };
 
-/**
- * Streams one part into a sink, checking its size and CRC on the way; `through` are the streams
- * the part's bytes pass on their way to the sink (opening a sealed part).
- */
+/** Streams one part into a sink, checking its size and CRC on the way. */
 const streamEntry = async (
   path: string,
   entry: ZipEntry,
-  sink: NodeJS.WritableStream,
-  through: readonly NodeJS.ReadWriteStream[] = []
+  sink: NodeJS.WritableStream
 ): Promise<void> => {
   if (entry.method !== ZIP.STORED && entry.method !== ZIP.DEFLATE)
     throw corrupt(
@@ -271,7 +267,6 @@ const streamEntry = async (
       source,
       ...(entry.method === ZIP.DEFLATE ? [createInflateRaw()] : []),
       plain.stream,
-      ...through,
       sink,
     ]);
   } catch {
@@ -308,16 +303,12 @@ export const readArchiveEntry = async (
   return Buffer.concat(chunks);
 };
 
-/**
- * A part streamed into a file of its own (a backup's database); `through` are streams its
- * bytes pass on the way (a sealed part's decipher and inflate).
- */
+/** A part streamed into a file of its own (a backup's database). */
 export const extractArchiveEntry = async (
   path: string,
   entry: ZipEntry,
   target: string,
-  mode = 0o600,
-  through: readonly NodeJS.ReadWriteStream[] = []
+  mode = 0o600
 ): Promise<void> => {
-  await streamEntry(path, entry, createWriteStream(target, { mode }), through);
+  await streamEntry(path, entry, createWriteStream(target, { mode }));
 };

@@ -8,10 +8,8 @@ import { extractZip, listZip, writeZip } from "../../lib/sheet";
 import {
   COMMON_COLUMNS_SQL,
   createDataContext,
-  createFieldCipher,
   createStore,
   exportDataArchive,
-  isEncryptedValue,
   liveUniqueIndexSql,
   migrateDataTables,
   migrateModule,
@@ -23,12 +21,9 @@ import type {
   ArchiveSchema,
   DataContext,
   DataContextOptions,
-  FieldCipher,
 } from "../../lib/sqlite";
-import { CONTACT, KEY, openContractDb } from "../support/contract-db";
 
 const T0 = Date.parse("2026-11-12T09:00:00.000Z");
-const OTHER_KEY = new Uint8Array(32).fill(3);
 
 const ITEM = defineTable({
   name: "test_item",
@@ -39,8 +34,6 @@ const ITEM = defineTable({
     code: { type: "text", nullable: true },
     code_key: { type: "text", nullable: true, businessKey: "code" },
     email: { type: "text", nullable: true },
-    pin: { type: "text", nullable: true, sensitive: true },
-    pin_digest: { type: "hash", nullable: true, digestOf: "pin" },
     parent_id: { type: "id", nullable: true, references: "test_item" },
     other_id: { type: "id", nullable: true, references: "test_item" },
     note: { type: "text", nullable: true },
@@ -56,7 +49,7 @@ const ENTRY = defineTable({
     item_id: { type: "id", references: "test_item" },
     ref: { type: "text", businessKey: true },
     amount: { type: "integer", scale: "kurus" },
-    secret: { type: "text", nullable: true, sensitive: true },
+    memo: { type: "text", nullable: true },
     reversed_by: { type: "id", nullable: true, link: true },
   },
 });
@@ -80,21 +73,6 @@ const BLOB = defineTable({
   columns: { hash: { type: "hash" }, body: { type: "text" } },
 });
 
-const CARD = defineTable({
-  name: "test_card",
-  prefix: "test_",
-  class: "main",
-  columns: { secret: { type: "text", nullable: true, sensitive: true } },
-});
-
-/** The same table as `CARD`, as a program that no longer seals `secret` declares it. */
-const OPEN_CARD = defineTable({
-  name: "test_card",
-  prefix: "test_",
-  class: "main",
-  columns: { secret: { type: "text", nullable: true } },
-});
-
 const TIRE = defineTable({
   name: "paket_lastik_tire",
   prefix: "paket_lastik_",
@@ -106,7 +84,7 @@ const TIRE = defineTable({
 const SQL = `
 CREATE TABLE test_item (
   ${COMMON_COLUMNS_SQL},
-  barcode TEXT, code TEXT, code_key TEXT, email TEXT, pin TEXT, pin_digest TEXT,
+  barcode TEXT, code TEXT, code_key TEXT, email TEXT,
   parent_id TEXT REFERENCES test_item (id), other_id TEXT REFERENCES test_item (id),
   note TEXT, ${SEARCH_COLUMN_SQL}
 );
@@ -116,25 +94,21 @@ CREATE UNIQUE INDEX test_item_email_idx ON test_item (email);
 CREATE TABLE test_entry (
   ${COMMON_COLUMNS_SQL},
   item_id TEXT NOT NULL REFERENCES test_item (id), ref TEXT NOT NULL,
-  amount INTEGER NOT NULL, secret TEXT, reversed_by TEXT
+  amount INTEGER NOT NULL, memo TEXT, reversed_by TEXT
 );
 ${liveUniqueIndexSql("test_entry_ref_idx", "test_entry", ["ref"])};
 CREATE TABLE test_doc (${COMMON_COLUMNS_SQL}, number TEXT, final_at TEXT, reversed_by TEXT);
 CREATE TABLE test_blob (hash TEXT PRIMARY KEY, body TEXT NOT NULL);
-CREATE TABLE test_card (${COMMON_COLUMNS_SQL}, secret TEXT);
 CREATE TABLE paket_lastik_tire (${COMMON_COLUMNS_SQL}, size TEXT NOT NULL);
 `;
 
-type OpenOptions = Omit<DataContextOptions, "now" | "cipher"> & {
-  key?: Uint8Array;
-  cipher?: FieldCipher | null;
+type OpenOptions = Omit<DataContextOptions, "now"> & {
   time?: number;
   foreignKeys?: boolean;
 };
 
 /** A file with data's tables and the test module, and its context. */
 const openFile = ({
-  key = KEY,
   time = T0,
   foreignKeys = true,
   ...options
@@ -150,7 +124,6 @@ const openFile = ({
   migrateModule(db, { name: "test", steps: [SQL] });
   const clock = { time };
   const context = createDataContext(db, {
-    cipher: createFieldCipher(key),
     ...options,
     now: () => clock.time,
   });
@@ -407,7 +380,7 @@ describe("restoreDataArchive: business keys and renames", () => {
   test("should count as unchanged a record the source renamed when it took it from this file", () => {
     const home = openFile();
     const record = item(home.context).insert({ code: "K", code_key: "K" });
-    const away = openFile({ key: KEY, time: T0 + 1000 });
+    const away = openFile({ time: T0 + 1000 });
     item(away.context).insert({ code: "K", code_key: "K" });
     restoreDataArchive(away.context, exportDataArchive(home.context, [ITEM]), [
       ITEM,
@@ -528,7 +501,6 @@ describe("restoreDataArchive: rows left out", () => {
     item(target.context).insert({ email: "a@x.com" });
     const seen: string[] = [];
     const watched = createDataContext(target.db, {
-      cipher: createFieldCipher(KEY),
       beforeWrite: (event) => seen.push(String(event.row.id)),
     });
     const result = restoreDataArchive(watched, zip, [ITEM]);
@@ -620,7 +592,7 @@ describe("restoreDataArchive: ledger rows and final documents (§11.5)", () => {
       item_id: record.id,
       ref: "R1",
       amount: 100,
-      secret: "gizli",
+      memo: "not",
     });
     const target = openFile({ time: T0 + 1000 });
     restoreDataArchive(
@@ -731,16 +703,6 @@ describe("restoreDataArchive: ledger rows and final documents (§11.5)", () => {
     );
   });
 
-  test("should compare sensitive ledger values opened, so a plain archive taken twice is unchanged", () => {
-    const { source, target } = ledgerPair();
-    const plain = exportDataArchive(source.context, [ITEM, ENTRY], {
-      plainSensitive: true,
-    });
-    expect(
-      restoreDataArchive(target.context, plain, [ITEM, ENTRY])
-    ).toMatchObject({ unchanged: 2, linked: 0, conflicts: [] });
-  });
-
   test("should refuse different content under a ledger row's id, naming the fields", () => {
     const { source, target, row } = ledgerPair();
     target.db
@@ -836,55 +798,26 @@ describe("restoreDataArchive: ledger rows and final documents (§11.5)", () => {
   });
 });
 
-describe("restoreDataArchive: sensitive values and digest columns (§13)", () => {
-  test("should rebuild each digest with the file's own cipher and leave an empty one empty", () => {
+describe("restoreDataArchive: folded keys", () => {
+  test("should refuse a folded key that comes without its column", () => {
     const source = openFile();
-    const sealed = item(source.context).insert({ pin: "1234" });
-    const empty = item(source.context).insert({ note: "pinsiz" });
-    const plain = exportDataArchive(source.context, [ITEM], {
-      plainSensitive: true,
-    });
-    const target = openFile({ key: OTHER_KEY, time: T0 + 1000 });
-    restoreDataArchive(target.context, plain, [ITEM]);
-    const digest = createFieldCipher(OTHER_KEY).digest("1234", "test_item.pin");
-    expect(
-      target.db
-        .prepare("SELECT id, pin, pin_digest FROM test_item ORDER BY rowid")
-        .all()
-    ).toEqual([
-      {
-        id: sealed.id,
-        pin: expect.stringMatching(/^enc:v1:/) as string,
-        pin_digest: digest,
-      },
-      { id: empty.id, pin: null, pin_digest: null },
-    ]);
-  });
-
-  test("should refuse a folded key or a digest that comes without its column", () => {
-    const source = openFile();
-    item(source.context).insert({ code: "A", code_key: "A", pin: "1" });
+    item(source.context).insert({ code: "A", code_key: "A" });
     const zip = exportDataArchive(source.context, [ITEM]);
     const target = openFile({ time: T0 + 1000 });
-    for (const [column, rebuilt] of [
-      ["code", "code_key"],
-      ["pin", "pin_digest"],
-    ] as const) {
-      let caught: unknown;
-      try {
-        restoreDataArchive(
-          target.context,
-          withoutColumn(zip, "test_item", column),
-          [ITEM]
-        );
-      } catch (error) {
-        caught = error;
-      }
-      expect(caught).toMatchObject({
-        code: "ARCHIVE_INVALID",
-        details: { table: "test_item", column: rebuilt },
-      });
+    let caught: unknown;
+    try {
+      restoreDataArchive(
+        target.context,
+        withoutColumn(zip, "test_item", "code"),
+        [ITEM]
+      );
+    } catch (error) {
+      caught = error;
     }
+    expect(caught).toMatchObject({
+      code: "ARCHIVE_INVALID",
+      details: { table: "test_item", column: "code_key" },
+    });
   });
 
   test("should take an older archive without a key's column and leave the key unbuilt", () => {
@@ -908,104 +841,6 @@ describe("restoreDataArchive: sensitive values and digest columns (§13)", () =>
       code_key: null,
       search: "eski",
     });
-  });
-
-  test("should need a cipher with digest for a table with digest columns", () => {
-    const source = openFile();
-    item(source.context).insert({ pin: "1" });
-    const zip = exportDataArchive(source.context, [ITEM]);
-    const { encrypt, decrypt } = createFieldCipher(KEY);
-    const target = openFile({ cipher: { encrypt, decrypt }, time: T0 + 1000 });
-    expect(() => restoreDataArchive(target.context, zip, [ITEM])).toThrow(
-      "restoreDataArchive: digest columns need the context's field cipher with digest"
-    );
-  });
-
-  test("should open a sealed value for a column the program no longer seals", () => {
-    const source = openFile();
-    const cards = createStore<Rec>(source.context, CARD);
-    const full = cards.insert({ secret: "açık" });
-    const none = cards.insert({ secret: null });
-    const zip = exportDataArchive(source.context, [CARD]);
-    const target = openFile({ time: T0 + 1000 });
-    restoreDataArchive(target.context, zip, [OPEN_CARD]);
-    expect(
-      target.db.prepare("SELECT id, secret FROM test_card ORDER BY rowid").all()
-    ).toEqual([
-      { id: full.id, secret: "açık" },
-      { id: none.id, secret: null },
-    ]);
-    const bare = openFile({ cipher: null, time: T0 + 1000 });
-    expect(() => restoreDataArchive(bare.context, zip, [OPEN_CARD])).toThrow(
-      "restoreDataArchive: sensitive values need the context's field cipher"
-    );
-  });
-
-  test("should seal or check a sensitive value the archive does not label, and refuse a number or plain text labelled sealed", () => {
-    const { context: source } = openContractDb();
-    createStore(source, CONTACT).insert({
-      code: "C1",
-      code_key: "C1",
-      name: "Ada",
-      tckn: "10000000146",
-      active: true,
-    });
-    const label = (zip: Uint8Array, value?: "encrypted" | "plain") =>
-      edited(zip, (schema) => {
-        const column = schema.tables.cari_contact?.columns.find(
-          (spec) => spec.name === "tckn"
-        ) as ArchiveSchema["tables"][string]["columns"][number];
-        if (value === undefined) delete column.sensitive;
-        else column.sensitive = value;
-      });
-    const sealed = exportDataArchive(source, [CONTACT]);
-    const plain = exportDataArchive(source, [CONTACT], {
-      plainSensitive: true,
-    });
-    for (const zip of [label(sealed), label(plain)]) {
-      const { context, db } = openContractDb();
-      restoreDataArchive(context, zip, [CONTACT]);
-      const { tckn } = db.prepare("SELECT tckn FROM cari_contact").get() as {
-        tckn: string;
-      };
-      expect(isEncryptedValue(tckn)).toBe(true);
-      expect(createStore(context, CONTACT).list()[0]?.tckn).toBe("10000000146");
-    }
-    const numbered = edited(sealed, (_schema, files) => {
-      files["tables/cari_contact.csv"] = (
-        files["tables/cari_contact.csv"] as string
-      ).replace(/"enc:v1:[^"]*"/, "123");
-    });
-    const { context } = openContractDb();
-    for (const zip of [numbered, label(plain, "encrypted")]) {
-      let caught: unknown;
-      try {
-        restoreDataArchive(context, zip, [CONTACT]);
-      } catch (error) {
-        caught = error;
-      }
-      expect(caught).toMatchObject({
-        code: "ARCHIVE_INVALID",
-        details: { table: "cari_contact", column: "tckn" },
-      });
-    }
-  });
-
-  test("should list a record whose sealed value the file can no longer open as different", () => {
-    const source = openFile();
-    const record = item(source.context).insert({ pin: "1234" });
-    const zip = exportDataArchive(source.context, [ITEM]);
-    const target = openFile({ time: T0 + 1000 });
-    restoreDataArchive(target.context, zip, [ITEM]);
-    target.db
-      .prepare("UPDATE test_item SET pin = ? WHERE id = ?")
-      .run(
-        createFieldCipher(OTHER_KEY).encrypt("1234", "test_item.pin"),
-        record.id
-      );
-    expect(restoreDataArchive(target.context, zip, [ITEM]).conflicts).toEqual([
-      { table: "test_item", id: record.id, reason: "different" },
-    ]);
   });
 });
 

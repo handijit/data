@@ -6,6 +6,58 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-12
+
+Owner's decision (2026-12-12): Han Dijit desktop programs keep no "sensitive data" and no
+backup password. A program's data lives on the customer's computer and in its backups; every
+value, a TC kimlik no included, is a plain column like any other, and a backup is always a
+plain zip file. Field encryption and the backup password are removed whole: no deprecated
+names are left. [The README's migration table](./README.md#migrating-from-handijitcomdata-10)
+lists each change.
+
+### Removed
+
+- **Sensitive columns**: `ColumnSpec.sensitive` and `TableDefinition.sensitiveColumns`, with
+  `defineTable`'s checks that only existed for them (a sensitive column is text or json, a
+  business key or the column it folds is not sensitive, a search field is not sensitive).
+- **Digest columns**: `ColumnSpec.digestOf` and its checks (a hash of a sensitive text
+  column, neither a bond nor a reference, local and nullable with its column, only in tables
+  with common columns). The `hash` column type stays (content tables).
+- **Field encryption** (`@handijitcom/data/sqlite`): `createFieldCipher`, `generateFieldKey`,
+  `isEncryptedValue`, the `FieldCipher` type and its `digest`; the `enc:v1:` value format.
+- **The field key in the context**: `DataContextOptions.cipher` and `DataContext.cipher`.
+  `createStore` no longer encrypts, decrypts or makes digests, and no longer refuses a table
+  without a cipher; `purgeRecord` no longer seals an `anonymize` placeholder or empties and
+  rebuilds digest columns; the undo stack writes a journal value back as it is.
+- **Keyed import**: `KeyedUndoEntry.sealed`; `applyKeyedRows` keeps a previous value in
+  `previous` as it was and no longer refuses a sensitive key column, a digest column or a store
+  that cannot seal; `undoKeyedEntry` no longer opens sealed values.
+- **Open archive**: `exportDataArchive`'s `plainSensitive` option and `ArchiveColumn.sensitive`;
+  `restoreDataArchive` no longer seals, opens or checks values by a sensitive label or rebuilds
+  digest columns. Every value travels as the file holds it.
+- **Codes and texts of field encryption**: `FIELD_UNREADABLE`, `ARCHIVE_KEY_MISMATCH`,
+  `DATA_TEXTS.store.fieldUnreadable` and `DATA_TEXTS.store.archiveKeyMismatch`.
+- **The backup password** (`@handijitcom/data/node`): `createBackupService`'s `password`
+  option (`get`, `set`, `cost`), `setPassword`, `hasPassword`, `restore`'s `password` option,
+  `inspect`'s `encrypted`, `BackupManifest.encryption` and the `BackupEncryption` type; the
+  scrypt + AES-256-GCM sealing and opening of the database and attachments.
+- **Codes and texts of the backup password**: `PASSWORD_REQUIRED` and `WRONG_PASSWORD` from
+  `BackupErrorCode`, `DATA_TEXTS.backup.passwordRequired`, `DATA_TEXTS.backup.wrongPassword`
+  and `DATA_TEXTS.backup.passwordWarning`.
+- `extractArchiveEntry`'s fifth parameter, the streams a part passed through (it opened a
+  sealed part).
+- The `field-encryption` keyword.
+
+### Changed
+
+- A file 1.0.0 wrote with sensitive columns keeps its `enc:v1:` values; they now read as the
+  text they are. A backup 1.0.0 sealed with a password is refused as `DAMAGED_BACKUP` by the
+  full check before the swap, and the data stays as it was.
+- Backups (the zip layout, the `.yaziliyor` name while written, the full check before a
+  restore, the atomic swap, the safety backups before a restore or a reset, a damaged file set
+  aside, the daily automatic backup), `purgeRecord` and its tombstones, the journal's SHA-256
+  chain and everything else are unchanged.
+
 ## [1.0.0] - 2026-12-12
 
 First release under the `@handijitcom` scope: previously `@handijit/data` 0.9.4, unpublished.
@@ -832,7 +884,8 @@ Compared with the program's data core (each has a regression test):
   ran as operations. Only the engine's own channels answer now (`UNKNOWN_CHANNEL`).
 - A second `init` left the first database open; it is closed first.
 
-[Unreleased]: https://github.com/handijit/data/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/handijit/data/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/handijit/data/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/handijit/data/releases/tag/v1.0.0
 [0.9.4]: https://github.com/handijit/data/compare/v0.7.0...v0.9.4
 [0.7.0]: https://github.com/handijit/data/compare/v0.6.0...v0.7.0

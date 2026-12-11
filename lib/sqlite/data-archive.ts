@@ -23,7 +23,6 @@ import { extractZip, listZip, writeZip } from "@handijitcom/data/sheet";
 import type { SqlValue } from "./connection";
 import { identifier } from "./connection";
 import type { DataContext } from "./context";
-import { isEncryptedValue } from "./field-cipher";
 
 /** One column as the archive's `schema.json` describes it (data contract §12.4). */
 export type ArchiveColumn = {
@@ -34,8 +33,6 @@ export type ArchiveColumn = {
   scale?: ScaleName;
   /** The table its id points at. */
   references?: string;
-  /** A sensitive column: kept as the file holds it (`encrypted`) or opened (`plain`). */
-  sensitive?: "encrypted" | "plain";
 };
 
 /** One table of the archive: its class, its columns and its CSV file. */
@@ -246,27 +243,18 @@ const typed = (
 
 /**
  * The open-format full archive (data contract §12.4, §4.4, "açık biçimli arşiv"):
- * one zip with `schema.json` (each table's class, each column's type, scale, reference and
- * whether it is sensitive, each module's schema version) and `tables/<table>.csv` per main,
+ * one zip with `schema.json` (each table's class, each column's type, scale and reference,
+ * each module's schema version) and `tables/<table>.csv` per main,
  * ledger, document, content and package table, business-history ledgers included. Values are
  * raw: whole numbers as they are stored (no decimal point, `,` between fields), text quoted,
  * NULL empty, bytes base64. Derived, auxiliary and reference tables and local columns stay out.
- * Sensitive values stay encrypted unless `plainSensitive` (a user allowed to see them, warned);
- * the cipher of the context opens them then. Never limited by the subscription (data contract
- * §11.9): an export is not a write.
+ * Never limited by the subscription (data contract §11.9): an export is not a write.
  */
 export const exportDataArchive = (
   context: DataContext,
   tables: Tables,
-  {
-    plainSensitive = false,
-    now = new Date(),
-  }: { plainSensitive?: boolean; now?: Date } = {}
+  { now = new Date() }: { now?: Date } = {}
 ): Uint8Array => {
-  if (plainSensitive && context.cipher === null)
-    throw new TypeError(
-      "exportDataArchive: plainSensitive needs the context's field cipher"
-    );
   const company = context.db
     .prepare("SELECT id FROM data_company LIMIT 1")
     .get() as { id: string } | undefined;
@@ -282,7 +270,6 @@ export const exportDataArchive = (
   for (const table of archived(tables)) {
     const name = identifier(table.name, "table name");
     const columns = travelling(table);
-    const sensitive = new Set(table.sensitiveColumns);
     const rows = context.db
       .prepare(
         `SELECT ${columns.map(([column]) => column).join(", ")} FROM ${name} ORDER BY rowid`
@@ -290,22 +277,7 @@ export const exportDataArchive = (
       .all() as Record<string, unknown>[];
     const lines = [columns.map(([column]) => field(column)).join(",")];
     for (const row of rows)
-      lines.push(
-        columns
-          .map(([column]) => {
-            const value = row[column];
-            return plainSensitive &&
-              sensitive.has(column) &&
-              typeof value === "string"
-              ? field(
-                  (
-                    context.cipher as NonNullable<DataContext["cipher"]>
-                  ).decrypt(value, `${name}.${column}`)
-                )
-              : field(value);
-          })
-          .join(",")
-      );
+      lines.push(columns.map(([column]) => field(row[column])).join(","));
     const file = `tables/${name}.csv`;
     files.push({
       name: file,
@@ -328,13 +300,6 @@ export const exportDataArchive = (
           ...(spec.references === undefined
             ? {}
             : { references: spec.references }),
-          ...(sensitive.has(column)
-            ? {
-                sensitive: plainSensitive
-                  ? ("plain" as const)
-                  : ("encrypted" as const),
-              }
-            : {}),
         };
       }),
     };
@@ -447,10 +412,8 @@ type ForeignKeyViolation = { rowid: number; parent: string };
  * left-out row keeping its reason (in a cycle the row whose unique value is taken stays `unique`
  * and the other points at it); only the last pass is written (the write hook sees each pass). The
  * folded key column and `search` are rebuilt from the values, never taken from the archive, so
- * a forged key cannot slip past the live unique index; so is a digest column (`digestOf`), with
- * the file's own cipher, so a lookup still finds a value moved from a file of another field key
- * (a `plainSensitive` archive). A folded key or a digest without the column it is made of is
- * `ARCHIVE_INVALID`. A record renamed on an earlier restore counts as unchanged, so
+ * a forged key cannot slip past the live unique index. A folded key without the column it is
+ * made of is `ARCHIVE_INVALID`. A record renamed on an earlier restore counts as unchanged, so
  * a rename is recorded once; the other meetings are listed and recorded on every restore. That
  * holds both ways and for ledger rows too: the file keeps `<key>-<source node>` for the
  * archive's `<key>`, or the archive (taken back from a node that renamed this file's record)
@@ -466,16 +429,8 @@ type ForeignKeyViolation = { rowid: number; parent: string };
  * gives (a reference the declaration does not name, or a damaged archive) refuses the restore
  * with `DataError` (`ARCHIVE_REFERENCE`, `details.table`/`id`/`references`) before the commit.
  *
- * Sensitive values follow the program's declaration, never the archive's label (data contract
- * §13): a column the program declares sensitive is stored only sealed with the file's field
- * key: a value the archive gives in plain is encrypted, a sealed one must open with the file's
- * key; a column it does not declare sensitive is stored plain (a sealed value is opened). A
- * sealed value the file's key cannot open (an archive of another company file) throws
- * `DataError` (`ARCHIVE_KEY_MISMATCH`) before anything is written; plain text where the archive
- * says the value is sealed, or a number in a sensitive column, is `ARCHIVE_INVALID`. An archive
- * of a newer schema throws `SchemaTooNewError`; a column the declaration does not have is
- * `ARCHIVE_INVALID`; a table with sensitive values and no field cipher in the context throws
- * `TypeError`.
+ * An archive of a newer schema throws `SchemaTooNewError`; a column the declaration does not
+ * have is `ARCHIVE_INVALID`.
  */
 export const restoreDataArchive = (
   context: DataContext,
@@ -523,88 +478,18 @@ export const restoreDataArchive = (
             throw new DataError(texts.archiveInvalid, "ARCHIVE_INVALID", {
               details: { table: table.name, column: column.name },
             });
-        // A folded key or a digest travels only with the column it is made of: it is rebuilt,
-        // never taken.
+        // A folded key travels only with the column it is made of: it is rebuilt, never taken.
         const given = new Set(described.columns.map((column) => column.name));
         for (const [column, spec] of Object.entries(table.columns))
           if (
             given.has(column) &&
-            ((typeof spec.businessKey === "string" &&
-              !given.has(spec.businessKey)) ||
-              (spec.digestOf !== undefined && !given.has(spec.digestOf)))
+            typeof spec.businessKey === "string" &&
+            !given.has(spec.businessKey)
           )
             throw new DataError(texts.archiveInvalid, "ARCHIVE_INVALID", {
               details: { table: table.name, column },
             });
         const key = keyOf(table);
-        const sensitive = new Set(table.sensitiveColumns);
-        const labels = new Map(
-          described.columns.map((column) => [column.name, column.sensitive])
-        );
-        if (
-          context.cipher === null &&
-          described.columns.some(
-            (column) =>
-              sensitive.has(column.name) || column.sensitive === "encrypted"
-          )
-        )
-          throw new TypeError(
-            "restoreDataArchive: sensitive values need the context's field cipher"
-          );
-        const cipher = context.cipher as NonNullable<DataContext["cipher"]>;
-        /** The digest columns (`digestOf`) whose sensitive column the archive gives. */
-        const digests = Object.entries(table.columns).flatMap(
-          ([column, spec]) =>
-            spec.digestOf !== undefined && given.has(spec.digestOf)
-              ? [{ column, source: spec.digestOf }]
-              : []
-        );
-        if (digests.length > 0 && typeof cipher.digest !== "function")
-          throw new TypeError(
-            "restoreDataArchive: digest columns need the context's field cipher with digest"
-          );
-        /** A sealed value opened with the file's key, or the refusal naming where. */
-        const open = (column: string, value: string): string => {
-          try {
-            return cipher.decrypt(value, `${name}.${column}`);
-          } catch {
-            throw new DataError(
-              texts.archiveKeyMismatch,
-              "ARCHIVE_KEY_MISMATCH",
-              { details: { table: table.name, column } }
-            );
-          }
-        };
-        /** A sensitive value to compare: opened, or as stored when the file's own is unreadable. */
-        const opened = (column: string, value: unknown): unknown => {
-          if (typeof value !== "string") return value;
-          try {
-            return cipher.decrypt(value, `${name}.${column}`);
-          } catch {
-            return value;
-          }
-        };
-        const invalid = (column: string): never => {
-          throw new DataError(texts.archiveInvalid, "ARCHIVE_INVALID", {
-            details: { table: table.name, column },
-          });
-        };
-        /** A value as the file keeps it: the declaration decides what is sealed (§13). */
-        const stored = (column: string, value: SqlValue): SqlValue => {
-          const label = labels.get(column);
-          if (!sensitive.has(column))
-            return label === "encrypted" && typeof value === "string"
-              ? open(column, value)
-              : value;
-          if (value === null) return null;
-          if (typeof value !== "string") return invalid(column);
-          if (label !== "plain" && isEncryptedValue(value)) {
-            open(column, value);
-            return value;
-          }
-          if (label === "encrypted") return invalid(column);
-          return cipher.encrypt(value, `${name}.${column}`);
-        };
         /** The business keys: each key column and the text column it is made of. */
         const businessKeys = Object.entries(table.columns).flatMap(
           ([column, spec]) =>
@@ -626,24 +511,12 @@ export const restoreDataArchive = (
                 : String(row[column])
             )
           );
-        /**
-         * The derived values rebuilt from the row's own: each folded key, each digest (with the
-         * file's cipher, from the value as the file now keeps it: sealed) and `search`.
-         */
+        /** The derived values rebuilt from the row's own: each folded key and `search`. */
         const derive = (row: Record<string, SqlValue>): void => {
           for (const { column, source } of businessKeys)
             if (column !== source && source in row)
               row[column] =
                 row[source] === null ? null : uniqueKey(String(row[source]));
-          // Every archived row has each described column, so a digest's column is always there.
-          for (const { column, source } of digests)
-            row[column] =
-              row[source] === null
-                ? null
-                : (cipher.digest as NonNullable<typeof cipher.digest>)(
-                    open(source, row[source] as string),
-                    `${name}.${source}`
-                  );
           if (table.search.length > 0) row.search = searchOf(row);
         };
         /** Whether `renamed` is `original` as the unique key rule renamed it for a node. */
@@ -694,16 +567,6 @@ export const restoreDataArchive = (
         leftOut.set(table.name, tableLeftOut);
         const addedIds = new Set<string>();
         added.push({ table: table.name, key: keyOf(table), ids: addedIds });
-        /** A row with sensitive values opened, for a comparison. */
-        const plainOf = (
-          row: Record<string, unknown>
-        ): Record<string, unknown> =>
-          Object.fromEntries(
-            Object.entries(row).map(([column, value]) => [
-              column,
-              sensitive.has(column) ? opened(column, value) : value,
-            ])
-          );
         const record = (
           id: string,
           conflict: string,
@@ -755,12 +618,11 @@ export const restoreDataArchive = (
           row: Record<string, SqlValue>,
           id: string
         ): void => {
-          const mine = plainOf(existing);
           const compare = (theirs: Record<string, SqlValue>) =>
             compareLedgerRows(
               table,
-              { row: mine, node: context.nodeId },
-              { row: { ...mine, ...plainOf(theirs) }, node: sourceNode }
+              { row: existing, node: context.nodeId },
+              { row: { ...existing, ...theirs }, node: sourceNode }
             );
           let comparison = compare(row);
           // A row an earlier restore renamed (the unique key rule) is the same row.
@@ -810,8 +672,8 @@ export const restoreDataArchive = (
             context.beforeWrite({
               table,
               op: "link",
-              row: { ...mine, ...changes, version, updated_at: updatedAt },
-              previous: mine,
+              row: { ...existing, ...changes, version, updated_at: updatedAt },
+              previous: { ...existing },
             });
             const columns = Object.keys(changes);
             context.db
@@ -850,9 +712,7 @@ export const restoreDataArchive = (
           string,
           SqlValue
         >[]) {
-          const row: Record<string, SqlValue> = {};
-          for (const [column, value] of Object.entries(archivedRow))
-            row[column] = stored(column, value);
+          const row: Record<string, SqlValue> = { ...archivedRow };
           derive(row);
           const id = String(row[key]);
           const existing = context.db
@@ -867,11 +727,8 @@ export const restoreDataArchive = (
               continue;
             }
             const differingFrom = (candidate: Record<string, SqlValue>) =>
-              Object.keys(candidate).filter((column) =>
-                sensitive.has(column)
-                  ? opened(column, existing[column]) !==
-                    opened(column, candidate[column])
-                  : !same(existing[column], candidate[column])
+              Object.keys(candidate).filter(
+                (column) => !same(existing[column], candidate[column])
               );
             let differing = differingFrom(row);
             // A record an earlier restore renamed (the unique key rule) is the same record.

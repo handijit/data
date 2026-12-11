@@ -1,25 +1,15 @@
 import { describe, expect, test, vi } from "vitest";
 
 import { DATA_TEXTS, DataError, isId, newId } from "../../lib/index";
-import {
-  createDataContext,
-  createFieldCipher,
-  createStore,
-  isEncryptedValue,
-  isSample,
-} from "../../lib/sqlite";
+import { createStore, isSample } from "../../lib/sqlite";
 import type { WriteEvent } from "../../lib/sqlite";
-import { sealerOf } from "../../lib/sqlite/store";
 import {
   codeOf,
   DOC,
   ITEM,
-  KEY,
   MOVE,
   openShop,
-  openShopDb,
   QUEUE,
-  TAG,
 } from "../support/sqlite-fixtures";
 import type { Rec } from "../support/sqlite-fixtures";
 
@@ -34,13 +24,11 @@ type Item = {
   name: string;
   note: string | null;
   pin: string | null;
-  pin_digest: string | null;
   photo: Uint8Array | null;
   extra: string | null;
   active: number;
   queue_id: number | null;
   secret: string | null;
-  secret_digest: string | null;
   parent_id: string | null;
   search: string;
 };
@@ -79,34 +67,13 @@ describe("createStore", () => {
     );
   });
 
-  test("should refuse sensitive columns without a cipher", () => {
-    const context = createDataContext(openShopDb(), { cipher: null });
-    expect(() => createStore<Rec>(context, ITEM)).toThrow(
-      "createStore: shop_item has sensitive columns; the context needs a field cipher"
-    );
-    // A table without sensitive columns needs none.
-    expect(createStore<Rec>(context, TAG).insert({ label: "a" }).label).toBe(
-      "a"
-    );
-  });
-
-  test("should refuse digest columns with a cipher that cannot digest", () => {
-    const { encrypt, decrypt } = createFieldCipher(KEY);
-    const context = createDataContext(openShopDb(), {
-      cipher: { encrypt, decrypt },
-    });
-    expect(() => createStore<Rec>(context, ITEM)).toThrow(
-      "createStore: shop_item has digest columns; the context's field cipher needs digest"
-    );
-  });
-
   test("should keep the table it was made for", () => {
     expect(setup().items.table).toBe(ITEM);
   });
 });
 
 describe("store.insert", () => {
-  test("should add a row with its common columns, search, encrypted value and digest", () => {
+  test("should add a row with its common columns and search", () => {
     const { items, raw, context } = setup();
     const row = items.insert({
       ...input(),
@@ -131,11 +98,7 @@ describe("store.insert", () => {
       search: "c00001 ayse isik sise",
     });
     expect(row.photo).toEqual(new Uint8Array([0, 255]));
-    const cipher = createFieldCipher(KEY);
-    expect(row.pin_digest).toBe(cipher.digest("1234", "shop_item.pin"));
-    const stored = raw(row.id);
-    expect(isEncryptedValue(stored.pin)).toBe(true);
-    expect(cipher.decrypt(stored.pin as string, "shop_item.pin")).toBe("1234");
+    expect(raw(row.id).pin).toBe("1234");
     const [entry] = context.journal.read();
     expect(entry).toMatchObject({
       table: "shop_item",
@@ -145,9 +108,8 @@ describe("store.insert", () => {
       at: row.created_at,
       reason: null,
     });
-    // The journal holds the sealed value, never the plain one, and not the search text.
-    expect(entry?.changes.pin).toEqual([null, stored.pin]);
-    expect(JSON.stringify(entry?.changes)).not.toContain("1234");
+    // The journal holds every value as stored, but not the search text.
+    expect(entry?.changes.pin).toEqual([null, "1234"]);
     expect(entry?.changes).not.toHaveProperty("search");
     expect(entry?.changes).not.toHaveProperty("note_missing");
     expect(entry?.changes.photo).toEqual([null, { $bytes: "AP8=" }]);
@@ -162,7 +124,6 @@ describe("store.insert", () => {
     );
     expect(row.id).toBe(id);
     expect(row.pin).toBeNull();
-    expect(row.pin_digest).toBeNull();
     const [entry] = context.journal.read();
     expect(entry?.reason).toBe("Aktarım");
     expect(Object.keys(entry?.changes ?? {}).sort()).toEqual([
@@ -187,7 +148,6 @@ describe("store.insert", () => {
       "updated_at",
       "deleted_at",
       "search",
-      "pin_digest",
       "price",
       "toString",
       "__proto__",
@@ -203,23 +163,7 @@ describe("store.insert", () => {
     expect(items.count()).toBe(0);
   });
 
-  test("should refuse a sensitive value that is not text before it is written", () => {
-    const { items } = setup();
-    expect(() => items.insert({ ...input(), pin: 1234 })).toThrow(
-      "shop_item: pin is sensitive and takes text (a number was given)"
-    );
-    expect(() =>
-      items.insert({ ...input(), pin: new Uint8Array([1]) })
-    ).toThrow(
-      "shop_item: pin is sensitive and takes text (a byte array was given)"
-    );
-    expect(() => items.insert({ ...input(), pin: 5n })).toThrow(
-      "(a bigint was given)"
-    );
-    expect(items.count()).toBe(0);
-  });
-
-  test("should call beforeWrite with the plain row, and write nothing when it refuses", () => {
+  test("should call beforeWrite with the row, and write nothing when it refuses", () => {
     const events: WriteEvent[] = [];
     const { items, context } = setup({
       beforeWrite: (event) => {
@@ -399,27 +343,6 @@ describe("store reads", () => {
     expect(items.count({ deleted: "include" })).toBe(3);
     expect(items.count({ where: "code = ?", params: ["C"] })).toBe(1);
   });
-
-  test("should refuse to open a sensitive value the context's key cannot read", () => {
-    const { items, db, a } = filled();
-    db.prepare("UPDATE shop_item SET pin = ? WHERE id = ?").run(
-      createFieldCipher(new Uint8Array(32)).encrypt("1", "shop_item.pin"),
-      a.id
-    );
-    expect(codeOf(() => items.get(a.id))).toBe("FIELD_UNREADABLE");
-    db.prepare("UPDATE shop_item SET pin = 'plain' WHERE id = ?").run(a.id);
-    const error = errorOf(() => items.list());
-    expect(error.code).toBe("FIELD_UNREADABLE");
-    expect(error.cause).toBeInstanceOf(TypeError);
-  });
-
-  test("should answer an unreadable value with the context's sentence", () => {
-    const { db, context } = setup({ texts: { fieldUnreadable: "Açılamadı" } });
-    const items = createStore<Rec>(context, ITEM);
-    const row = items.insert(input());
-    db.prepare("UPDATE shop_item SET pin = 'x' WHERE id = ?").run(row.id);
-    expect(errorOf(() => items.get(row.id)).message).toBe("Açılamadı");
-  });
 });
 
 describe("store.update", () => {
@@ -441,9 +364,8 @@ describe("store.update", () => {
       created_at: row.created_at,
       updated_at: "2026-11-12T10:01:00.000Z",
       search: "c00001 ali oz yeni",
-      pin_digest: createFieldCipher(KEY).digest("9999", "shop_item.pin"),
     });
-    expect(isEncryptedValue(raw(row.id).pin)).toBe(true);
+    expect(raw(row.id).pin).toBe("9999");
     const entry = context.journal.read().at(-1);
     expect(entry).toMatchObject({
       op: "update",
@@ -453,8 +375,8 @@ describe("store.update", () => {
     });
     expect(entry?.changes.name).toEqual(["Ayşe Işık", "Ali Öz"]);
     expect(entry?.changes.note).toEqual([null, "Yeni"]);
+    expect(entry?.changes.pin).toEqual(["1234", "9999"]);
     expect(entry?.changes).not.toHaveProperty("search");
-    expect(JSON.stringify(entry?.changes)).not.toContain("9999");
     expect(items.get(row.id)).toEqual(updated);
   });
 
@@ -500,15 +422,6 @@ describe("store.update", () => {
     expect(items.update(row.id, 2, { active: false }).search).toBe(row.search);
   });
 
-  test("should empty the digest with its sensitive column", () => {
-    const { items } = setup();
-    const row = items.insert({ ...input(), pin: "1234" });
-    expect(items.update(row.id, 1, { pin: null })).toMatchObject({
-      pin: null,
-      pin_digest: null,
-    });
-  });
-
   test("should refuse a stale version with the current one, and the other refusals", () => {
     const { items } = setup();
     const row = items.insert(input());
@@ -530,7 +443,7 @@ describe("store.update", () => {
       ).toThrow("shop_item: version must be a whole number from 1");
   });
 
-  test("should refuse own, local, bond, digest and unknown columns", () => {
+  test("should refuse own, local, bond and unknown columns", () => {
     const { items } = setup();
     const row = items.insert(input());
     for (const column of [
@@ -539,7 +452,6 @@ describe("store.update", () => {
       "search",
       "queue_id",
       "secret",
-      "pin_digest",
       "price",
       "constructor",
     ])
@@ -661,16 +573,12 @@ describe("store.setLocal", () => {
       updated_at: row.updated_at,
       queue_id: 4,
       secret: "parola",
-      secret_digest: createFieldCipher(KEY).digest(
-        "parola",
-        "shop_item.secret"
-      ),
     });
-    expect(isEncryptedValue(raw(row.id).secret)).toBe(true);
+    expect(raw(row.id).secret).toBe("parola");
     const entry = context.journal.read().at(-1);
     expect(entry).toMatchObject({ op: "update", version: 1 });
     expect(entry?.at).not.toBe(row.updated_at);
-    expect(JSON.stringify(entry?.changes)).not.toContain("parola");
+    expect(entry?.changes.secret).toEqual([null, "parola"]);
     // Nothing changes, nothing is written.
     expect(items.setLocal(row.id, { queue_id: 4 })).toEqual(local);
     expect(context.journal.read()).toHaveLength(2);
@@ -679,10 +587,10 @@ describe("store.setLocal", () => {
     expect(items.setLocal(row.id, { queue_id: null }).queue_id).toBeNull();
   });
 
-  test("should refuse what is not local, a local digest and a missing row", () => {
+  test("should refuse what is not local and a missing row", () => {
     const { items } = setup();
     const row = items.insert(input());
-    for (const column of ["name", "version", "secret_digest", "nope"])
+    for (const column of ["name", "version", "nope"])
       expect(() => items.setLocal(row.id, { [column]: 1 })).toThrow(
         `shop_item: ${column} cannot be set as a local column`
       );
@@ -699,10 +607,7 @@ describe("store.setLocal", () => {
     expect(hook).toHaveBeenLastCalledWith(
       expect.objectContaining({
         op: "local",
-        row: expect.objectContaining({
-          secret: "s",
-          secret_digest: createFieldCipher(KEY).digest("s", "shop_item.secret"),
-        }) as unknown,
+        row: expect.objectContaining({ secret: "s" }) as unknown,
       })
     );
   });
@@ -743,21 +648,5 @@ describe("store.link", () => {
     expect(codeOf(() => moves.link(newId(), "reversed_by", null))).toBe(
       "NOT_FOUND"
     );
-  });
-});
-
-describe("sealerOf", () => {
-  test("should seal and open a store's sensitive values, and know only its stores", () => {
-    const { items } = setup();
-    const sealer = sealerOf(items);
-    if (sealer === undefined) throw new Error("expected a sealer");
-    const sealed = sealer.seal("pin", "1234");
-    expect(isEncryptedValue(sealed)).toBe(true);
-    expect(sealer.open("pin", sealed as string)).toBe("1234");
-    expect(sealer.seal("pin", null)).toBeNull();
-    expect(sealer.seal("name", "plain")).toBe("plain");
-    expect(sealer.open("pin", null)).toBeNull();
-    expect(sealerOf({})).toBeUndefined();
-    expect(sealerOf({ ...items })).toBeUndefined();
   });
 });

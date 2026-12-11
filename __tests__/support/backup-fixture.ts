@@ -11,7 +11,7 @@ import {
   type BackupSettings,
   type DataRequester,
 } from "../../lib/node";
-import { extractZip, listZip, writeZip } from "../../lib/sheet";
+import { listZip } from "../../lib/sheet";
 import {
   createFixtureHost,
   inProcessPort,
@@ -79,19 +79,6 @@ export const memorySettings = (initial: Partial<BackupSettings> = {}) => {
   };
 };
 
-/** A password store in memory, at a cheap scrypt cost. */
-export const memoryPassword = (initial: string | null = null) => {
-  let stored = initial;
-  return {
-    get: () => stored,
-    set: (password: string | null) => {
-      stored = password;
-      return Promise.resolve();
-    },
-    cost: 10,
-  };
-};
-
 export const backupService = (
   folders: BackupFolders,
   data: DataRequester,
@@ -111,62 +98,9 @@ export const backupService = (
   });
 };
 
-/** The parts of a backup file, in order. */
-export const partsOf = (path: string): { name: string; data: Uint8Array }[] => {
-  const zip = readFileSync(path);
-  return [...listZip(zip).values()].map((entry) => ({
-    name: entry.name,
-    data: new Uint8Array(extractZip(zip, entry)),
-  }));
-};
-
-/** Writes a copy of a backup with some parts changed, into `target`. */
-export const rewriteBackup = (
-  path: string,
-  target: string,
-  change: (part: { name: string; data: Uint8Array }) => Uint8Array
-): string => {
-  writeFileSync(
-    target,
-    writeZip(
-      partsOf(path).map((part) => ({ name: part.name, data: change(part) }))
-    )
-  );
-  return target;
-};
-
-/** A copy of a backup whose manifest `edit` changed. */
-export const withManifest = (
-  path: string,
-  target: string,
-  edit: (manifest: Record<string, unknown>) => Record<string, unknown>
-): string =>
-  rewriteBackup(path, target, (part) =>
-    part.name === "manifest.json"
-      ? new TextEncoder().encode(
-          JSON.stringify(
-            edit(
-              JSON.parse(Buffer.from(part.data).toString("utf8")) as Record<
-                string,
-                unknown
-              >
-            )
-          )
-        )
-      : part.data
-  );
-
-/** The same bytes with one flipped in the middle. */
-export const flipped = (data: Uint8Array): Uint8Array => {
-  const copy = new Uint8Array(data);
-  const at = Math.floor(copy.length / 2);
-  copy[at] = (copy[at] as number) ^ 0xff;
-  return copy;
-};
-
 /**
- * Flips one byte in the middle of a part's data, in place: its CRC (or, sealed, its tag) no
- * longer matches, while the zip's directory still reads.
+ * Flips one byte in the middle of a part's data, in place: its CRC no longer matches, while the
+ * zip's directory still reads.
  */
 export const damagePart = (path: string, name: string): void => {
   const bytes = readFileSync(path);

@@ -9,12 +9,9 @@ import {
 } from "../../lib/index";
 import { extractZip, listZip, writeZip } from "../../lib/sheet";
 import {
-  createDataContext,
-  createFieldCipher,
   createStore,
   exportDataArchive,
   initCompany,
-  isEncryptedValue,
   readDataArchive,
   restoreDataArchive,
 } from "../../lib/sqlite";
@@ -22,7 +19,6 @@ import type { ArchiveSchema } from "../../lib/sqlite";
 import {
   CONTACT,
   DOCUMENT,
-  KEY,
   MOVEMENT,
   openContractDb,
 } from "../support/contract-db";
@@ -76,13 +72,8 @@ const files = (zip: Uint8Array): Record<string, string> =>
     ])
   );
 
-const fresh = (key = KEY) => {
-  const opened = openContractDb({
-    cipher: createFieldCipher(key),
-    clock: { time: Date.parse("2026-11-13T08:00:00.000Z") },
-  });
-  return opened;
-};
+const fresh = () =>
+  openContractDb({ clock: { time: Date.parse("2026-11-13T08:00:00.000Z") } });
 
 const codeOf = (work: () => unknown): unknown => {
   try {
@@ -141,7 +132,6 @@ describe("exportDataArchive (data contract §12.4, §4.4)", () => {
       name: "tckn",
       type: "text",
       nullable: true,
-      sensitive: "encrypted",
     });
     const movement = (content["tables/cari_movement.csv"] as string).split(
       "\r\n"
@@ -158,36 +148,15 @@ describe("exportDataArchive (data contract §12.4, §4.4)", () => {
     expect(contacts).toContain(
       `"${Buffer.from([0, 255, 7]).toString("base64")}"`
     );
-    expect(contacts).not.toContain("10000000146");
-    expect(contacts).toContain('"enc:v1:');
+    expect(contacts).toContain('"10000000146"');
     // An empty text is "" and differs from NULL.
     expect(contacts).toContain(',"C00002","C00002","",,');
   });
 
-  test("plainSensitive opens sensitive values for a user allowed to see them; it needs the cipher", () => {
-    const { context } = filled();
-    const content = files(
-      exportDataArchive(context, createTableRegistry(...TABLES), {
-        plainSensitive: true,
-      })
-    );
-    expect(content["tables/cari_contact.csv"]).toContain('"10000000146"');
-    const schema = JSON.parse(
-      content["schema.json"] as string
-    ) as ArchiveSchema;
+  test("a file without a company yet has no company id", () => {
+    const { context } = openContractDb();
     expect(
-      schema.tables.cari_contact?.columns.find(
-        (column) => column.name === "tckn"
-      )?.sensitive
-    ).toBe("plain");
-    const { db } = openContractDb();
-    const bare = createDataContext(db, { cipher: null });
-    expect(() =>
-      exportDataArchive(bare, TABLES, { plainSensitive: true })
-    ).toThrow("needs the context's field cipher");
-    // A file without a company yet has no company id.
-    expect(
-      readDataArchive(exportDataArchive(bare, [])).schema.company_id
+      readDataArchive(exportDataArchive(context, [])).schema.company_id
     ).toBeNull();
   });
 });
@@ -205,7 +174,7 @@ describe("readDataArchive and restoreDataArchive", () => {
       extra: '{"vip":true}',
       photo: new Uint8Array([0, 255, 7]),
     });
-    expect(isEncryptedValue(first?.tckn)).toBe(true);
+    expect(first?.tckn).toBe("10000000146");
     expect(second).toMatchObject({
       id: empty.id,
       name: "",
@@ -235,7 +204,7 @@ describe("readDataArchive and restoreDataArchive", () => {
     for (const table of ["cari_contact", "cari_movement", "cari_document"]) {
       const columns =
         table === "cari_contact"
-          ? "id, version, created_at, updated_at, deleted_at, code, name, active, extra, photo, search"
+          ? "id, version, created_at, updated_at, deleted_at, code, name, tckn, active, extra, photo, search"
           : "*";
       expect(
         db.prepare(`SELECT ${columns} FROM ${table} ORDER BY id`).all()
@@ -318,35 +287,6 @@ describe("readDataArchive and restoreDataArchive", () => {
     expect(again.conflicts).toEqual([
       { table: "cari_contact", id: ada.id, reason: "different" },
     ]);
-  });
-
-  test("plain sensitive values are encrypted again; values sealed under another key are refused", () => {
-    const { context: source } = filled();
-    const plain = exportDataArchive(source, [CONTACT], {
-      plainSensitive: true,
-    });
-    const { context, db } = fresh(new Uint8Array(32).fill(9));
-    restoreDataArchive(context, plain, [CONTACT]);
-    const raw = db
-      .prepare("SELECT tckn FROM cari_contact WHERE tckn IS NOT NULL")
-      .get() as {
-      tckn: string;
-    };
-    expect(isEncryptedValue(raw.tckn)).toBe(true);
-    expect(createStore(context, CONTACT).list()[0]?.tckn).toBe("10000000146");
-    expect(restoreDataArchive(context, plain, [CONTACT]).unchanged).toBe(2);
-    // The encrypted archive under a key this file does not have is refused before any write.
-    const sealed = exportDataArchive(source, [CONTACT]);
-    const other = fresh(new Uint8Array(32).fill(9));
-    expect(
-      codeOf(() => restoreDataArchive(other.context, sealed, [CONTACT]))
-    ).toBe("ARCHIVE_KEY_MISMATCH");
-    expect(createStore(other.context, CONTACT).count()).toBe(0);
-    const { db: bareDb } = openContractDb();
-    const bare = createDataContext(bareDb, { cipher: null });
-    expect(() => restoreDataArchive(bare, plain, [CONTACT])).toThrow(
-      "need the context's field cipher"
-    );
   });
 
   test("a newer archive, a column the declaration lacks and tables it does not declare", () => {

@@ -63,8 +63,6 @@ export type ColumnSpec = {
    * `version` or `updated_at`, never merged.
    */
   local?: boolean;
-  /** Encrypted in the file, the journal, backups and packages (data contract §13). */
-  sensitive?: boolean;
   /** For a scaled `integer`: its scale (data contract §4.1). */
   scale?: ScaleName;
   /**
@@ -83,19 +81,6 @@ export type ColumnSpec = {
    * added with its key made distinct (`collisionKey`) and a conflict is recorded.
    */
   businessKey?: true | string;
-  /**
-   * A keyed lookup digest of a sensitive column (data contract §13, "ayrı karma sütunla tam
-   * eşleşme": a PIN, a fingerprint template): the name of the sensitive text column it is made
-   * of (`pin_digest: { type: "hash", nullable: true, digestOf: "pin" }`). The store writes it
-   * on every write of that column as `FieldCipher.digest(value, "<table>.<column it digests>")`
-   * and never takes it as input; `restoreDataArchive` rebuilds it with the file's own cipher and
-   * never takes the archive's. The digest is bound to the field key, so a value moved to a file
-   * of another key (a plain archive restored there) needs it rebuilt, which the declaration
-   * does; a hand-kept digest column would keep the source file's digest and miss every lookup.
-   * A `hash` column (so neither sensitive nor a business key), neither a bond nor a reference,
-   * local exactly when the column it digests is, and nullable when that column is.
-   */
-  digestOf?: string;
   /** The column's name in the engine specification (`musteri_kodu`), for the README mapping. */
   specName?: string;
 };
@@ -148,9 +133,8 @@ export type TableDefinition = Readonly<
     /** Whether it has the common columns. */
     commonColumns: boolean;
     behaviour: TableBehaviour;
-    /** The declared columns that are local, sensitive or bond columns. */
+    /** The declared columns that are local or bond columns. */
     localColumns: readonly string[];
-    sensitiveColumns: readonly string[];
     linkColumns: readonly string[];
   }
 >;
@@ -221,9 +205,8 @@ const FORBIDDEN_COLUMNS: ReadonlySet<string> = new Set([
  * contract gate read the declaration. A declaration that breaks the contract throws `TypeError`
  * naming the rule: a name outside the prefix, a `firma_id` column, a common column declared
  * again, a scale on a non-integer, a local column in a table that is not synced, a bond
- * column outside a ledger, a search over a sensitive column, a digest column (`digestOf`) that
- * is not a hash of a sensitive text column, a content table without its
- * `hash` key, a reference table without `code` and `valid_from`.
+ * column outside a ledger, a search over a local column, a content table without its `hash`
+ * key, a reference table without `code` and `valid_from`.
  */
 export const defineTable = (spec: TableSpec): TableDefinition => {
   const where = `defineTable(${JSON.stringify(spec.name)})`;
@@ -289,14 +272,6 @@ export const defineTable = (spec: TableSpec): TableDefinition => {
       fail(
         `column ${name}: a scale is one of kurus, qty4, price4, rate6, pct2, ppm on an integer column`
       );
-    if (
-      column.sensitive === true &&
-      column.type !== "text" &&
-      column.type !== "json"
-    )
-      fail(
-        `column ${name}: a sensitive column is text or json (its value is stored encrypted)`
-      );
     if (column.local === true && !syncable)
       fail(
         `column ${name}: only a synced table has local columns (data contract §2.6)`
@@ -326,50 +301,14 @@ export const defineTable = (spec: TableSpec): TableDefinition => {
     if (
       (businessKey !== true && folded === undefined) ||
       column.type !== "text" ||
-      column.sensitive === true ||
       column.local === true ||
       (folded !== undefined &&
         (folded.type !== "text" ||
-          folded.sensitive === true ||
           folded.local === true ||
           folded.businessKey !== undefined))
     )
       fail(
-        `column ${name}: a business key is a text column, neither sensitive nor local; businessKey is true or names the text column it folds`
-      );
-  }
-
-  for (const [name, column] of Object.entries(columns)) {
-    const { digestOf } = column;
-    if (digestOf === undefined) continue;
-    const source = typeof digestOf === "string" ? own(digestOf) : undefined;
-    if (
-      source === undefined ||
-      source.type !== "text" ||
-      source.sensitive !== true
-    )
-      fail(
-        `column ${name}: digestOf names the sensitive text column it digests (data contract §13)`
-      );
-    if (
-      column.type !== "hash" ||
-      column.link === true ||
-      column.references !== undefined
-    )
-      fail(
-        `column ${name}: a digest column is a hash column, neither a bond nor a reference`
-      );
-    if ((column.local === true) !== (source?.local === true))
-      fail(
-        `column ${name}: a digest column is local exactly when the column it digests is (data contract §2.6)`
-      );
-    if (source?.nullable === true && column.nullable !== true)
-      fail(
-        `column ${name}: its column may be empty, so the digest column is nullable`
-      );
-    if (behaviour === "other")
-      fail(
-        `column ${name}: only tables with common columns keep a digest column`
+        `column ${name}: a business key is a text column, not a local one; businessKey is true or names the text column it folds`
       );
   }
 
@@ -378,10 +317,6 @@ export const defineTable = (spec: TableSpec): TableDefinition => {
     const column = own(name);
     if (column === undefined)
       fail(`search names ${name}, which is not a column`);
-    else if (column.sensitive === true)
-      fail(
-        `search names ${name}, which is sensitive and never searched (data contract §13)`
-      );
     else if (column.local === true)
       fail(`search names ${name}, which is local`);
   }
@@ -459,9 +394,6 @@ export const defineTable = (spec: TableSpec): TableDefinition => {
     commonColumns,
     behaviour,
     localColumns: Object.freeze(named((column) => column.local === true)),
-    sensitiveColumns: Object.freeze(
-      named((column) => column.sensitive === true)
-    ),
     linkColumns: Object.freeze(named((column) => column.link === true)),
   });
 };

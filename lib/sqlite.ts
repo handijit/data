@@ -45,12 +45,6 @@ import {
   migrateDataTables,
   SEARCH_COLUMN_SQL,
 } from "./sqlite/data-schema";
-import {
-  createFieldCipher,
-  generateFieldKey,
-  isEncryptedValue,
-} from "./sqlite/field-cipher";
-import type { FieldCipher } from "./sqlite/field-cipher";
 import { sha256Hex } from "./sqlite/hash";
 import { createImportProfiles } from "./sqlite/import-profiles";
 import type { ImportProfile, ImportProfiles } from "./sqlite/import-profiles";
@@ -158,7 +152,6 @@ export {
   countSamples,
   createCompanyStore,
   createDataContext,
-  createFieldCipher,
   createImportProfiles,
   createJournal,
   createSequences,
@@ -169,13 +162,11 @@ export {
   ensureNode,
   exportDataArchive,
   fixedId,
-  generateFieldKey,
   GENESIS_HASH,
   hasTable,
   identifier,
   importLegacyJournal,
   initCompany,
-  isEncryptedValue,
   isSample,
   legacyCompanyId,
   legacyId,
@@ -222,7 +213,6 @@ export type {
   DataContext,
   DataContextOptions,
   DeletedFilter,
-  FieldCipher,
   ForeignKeyViolation,
   ImportLegacyJournalOptions,
   ImportProfile,

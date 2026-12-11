@@ -41,14 +41,12 @@ describe("restoring a 1.x backup through an upgrade", () => {
   let backupDirectory: string;
   let filesDirectory: string;
   let time: number;
-  let stored: string | null;
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "data-legacy-"));
     dataDirectory = join(root, "veri");
     backupDirectory = join(root, "yedekler");
     filesDirectory = join(dataDirectory, "files");
     time = Date.UTC(2026, 10, 13, 9);
-    stored = null;
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -79,14 +77,6 @@ describe("restoring a 1.x backup through an upgrade", () => {
         set: () => Promise.resolve(),
       },
       attachments: { directory: filesDirectory, manifestKey: "images" },
-      password: {
-        get: () => stored,
-        set: (password) => {
-          stored = password;
-          return Promise.resolve();
-        },
-        cost: 10,
-      },
       now: () => (time += 1000),
       ...options,
     });
@@ -153,26 +143,6 @@ describe("restoring a 1.x backup through an upgrade", () => {
     expect((await backups.list()).map((entry) => entry.kind)).toContain(
       "before-restore"
     );
-    await data.stop();
-  });
-
-  test("an encrypted 1.x backup is opened with its password, its photos too", async () => {
-    const data = client();
-    await withPhoto(data);
-    const backups = service(data);
-    await backups.setPassword("eski parola");
-    const old = await backups.create("manual");
-    await expect(
-      backups.restore(old.path, { upgrade: () => Promise.resolve() })
-    ).rejects.toMatchObject({ code: "PASSWORD_REQUIRED" });
-    const seen: Parameters<typeof upgradeAdding>[0] = {};
-    await expect(
-      backups.restore(old.path, {
-        password: "eski parola",
-        upgrade: upgradeAdding(seen),
-      })
-    ).resolves.toMatchObject({ items: SAMPLE_SIZE + 1 });
-    expect(seen.bytes).toEqual([PHOTO_BYTES]);
     await data.stop();
   });
 

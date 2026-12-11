@@ -48,14 +48,8 @@ export const DATA_TEXTS = {
       `Bu yedek “${name}” programına ait; bu programda açılamaz.`,
     newerBackup:
       "Bu yedek programın daha yeni bir sürümüyle alınmış. Önce programı güncelleyin.",
-    passwordRequired:
-      "Bu yedek parolayla korunuyor. Geri yüklemek için yedeği alırken kullanılan parolayı girin.",
-    wrongPassword:
-      "Parola yanlış; yedek açılamadı. Yedeği alırken kullanılan parolayı girin.",
     upgradeFailed:
       "Bu eski sürüm yedeği bu sürüme yükseltilemedi; kayıtlarınız olduğu gibi duruyor. Tanılama paketini oluşturup bize gönderin.",
-    passwordWarning:
-      "Parolayı unutursanız bu parolayla alınan yedekler hiçbir yolla açılamaz; parolayı güvenli bir yerde saklayın.",
   },
   /** Why a spreadsheet could not be read. */
   sheet: {
@@ -110,15 +104,11 @@ export const DATA_TEXTS = {
       "Kesinleşmiş belge değiştirilemez. Düzeltmek için iptal ya da iade belgesi düzenleyin.",
     treeCycle:
       "Bir kayıt kendi altındaki bir kaydın altına taşınamaz. Başka bir üst kayıt seçin.",
-    fieldUnreadable:
-      "Şifreli bir alan bu bilgisayarın anahtarıyla açılamadı. Yedeği aldığınız bilgisayarda açın ya da yedek parolasıyla geri yükleyin.",
     undoNotPossible:
       "Bu işlem geri alınamaz: hareket ve kesinleşmiş kayıtlar değişmez. Düzeltmek için ters kayıt yazın.",
     undone: "Geri alındı",
     archiveInvalid:
       "Bu dosya bu programın açık biçimli arşivi değil ya da bozuk. Programın “Dışa aktar › Tam arşiv” ile aldığı .zip dosyasını seçin.",
-    archiveKeyMismatch:
-      "Arşivdeki şifreli alanlar bu firma dosyasının anahtarıyla açılamıyor. Arşivi alındığı firma dosyasına geri yükleyin ya da arşivi hassas alanlar açık olarak yeniden dışa aktarın.",
     archiveLedgerChanged:
       "Arşivdeki bir hareket kaydı bu dosyadaki aynı kayıttan farklı; hareket kayıtları değişmediği için arşiv geri yüklenmedi. Arşivin bu firma dosyasından alındığını denetleyin ya da destek ekibine yazın.",
     archiveReference:

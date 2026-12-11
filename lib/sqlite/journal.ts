@@ -18,7 +18,7 @@ export type JournalInput = {
   op: JournalOp;
   /** The row's version after the change; null for a table without versions or an event. */
   version: number | null;
-  /** Per field `[before, after]`, or an event's facts. Sensitive values arrive encrypted. */
+  /** Per field `[before, after]`, or an event's facts. */
   changes: Readonly<Record<string, unknown>>;
   reason?: string | null;
   /** The node the change came from: a sync passes the source node (echo rule, §11.4). */

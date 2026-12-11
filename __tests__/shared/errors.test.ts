@@ -187,12 +187,12 @@ describe("DataError, BackupError, SchemaTooNewError", () => {
 
   test("should make a BackupError with its code and cause", () => {
     const cause = new Error("io");
-    const error = new BackupError("Parola yanlış.", "WRONG_PASSWORD", {
+    const error = new BackupError("Yedek bozuk.", "DAMAGED_BACKUP", {
       cause,
     });
     expect(error).toBeInstanceOf(DataError);
     expect(error.name).toBe("BackupError");
-    expect(error.code).toBe("WRONG_PASSWORD");
+    expect(error.code).toBe("DAMAGED_BACKUP");
     expect(error.cause).toBe(cause);
     expect(new BackupError("m", "REFUSED").code).toBe("REFUSED");
   });

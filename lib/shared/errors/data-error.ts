@@ -10,11 +10,9 @@ import { ServiceError } from "./service-error";
  * Codes the package uses: `TIMEOUT`, `PROCESS_EXIT`, `PROCESS_START` (the client);
  * `DATA_CORRUPT`, `DISK_FULL`, `READ_ONLY`, `DAMAGED_BACKUP`, `SCHEMA_TOO_NEW`,
  * `NOT_INITIALISED` (the host); `NOT_FOUND`, `VERSION_CONFLICT`, `DELETED`, `DOCUMENT_FINAL`,
- * `TREE_CYCLE`, `FIELD_UNREADABLE`, `UNDO_NOT_POSSIBLE` (the store, the tree and the undo
- * stack); `ARCHIVE_INVALID`, `ARCHIVE_KEY_MISMATCH`,
- * `ARCHIVE_LEDGER_CHANGED`, `ARCHIVE_REFERENCE` (the open archive); `DATA_ERROR` when none
- * was given. The program's own
- * codes pass through unchanged.
+ * `TREE_CYCLE`, `UNDO_NOT_POSSIBLE` (the store, the tree and the undo stack);
+ * `ARCHIVE_INVALID`, `ARCHIVE_LEDGER_CHANGED`, `ARCHIVE_REFERENCE` (the open archive);
+ * `DATA_ERROR` when none was given. The program's own codes pass through unchanged.
  */
 export class DataError extends ServiceError {
   constructor(message: string, code?: string, options?: ServiceErrorOptions) {
@@ -32,8 +30,6 @@ export type BackupErrorCode =
   | "DISK_FULL"
   | "TOO_LARGE"
   | "REFUSED"
-  | "PASSWORD_REQUIRED"
-  | "WRONG_PASSWORD"
   | "UPGRADE_FAILED";
 
 /** A backup failure with a sentence for the user (`message`) and its reason (`code`). */

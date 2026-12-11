@@ -49,7 +49,7 @@ describe("writeArchive and its readers", () => {
       [
         { name: "manifest.json", data: Buffer.from('{"a":1}') },
         { name: "veri.db", path: db },
-        { name: "mühürlü", path: db, stored: true },
+        { name: "ham-dosya", path: db, stored: true },
         { name: "ham", data: new Uint8Array([9, 8, 7]), stored: true },
         { name: "boş", data: new Uint8Array(0) },
         { name: "boş-ham", data: new Uint8Array(0), stored: true },
@@ -67,13 +67,13 @@ describe("writeArchive and its readers", () => {
     expect([...listed.keys()]).toEqual([
       "manifest.json",
       "veri.db",
-      "mühürlü",
+      "ham-dosya",
       "ham",
       "boş",
       "boş-ham",
     ]);
     expect(listed.get("veri.db")?.method).toBe(8);
-    expect(listed.get("mühürlü")?.method).toBe(0);
+    expect(listed.get("ham-dosya")?.method).toBe(0);
     expect(listed.get("ham")?.method).toBe(0);
     expect(
       extractZip(bytes, listed.get("veri.db") as never).equals(readFileSync(db))
@@ -98,7 +98,7 @@ describe("writeArchive and its readers", () => {
       await readArchiveEntry(path, entries.get("boş-ham") as never)
     ).toEqual(Buffer.alloc(0));
     const target = join(root, "cikan.db");
-    await extractArchiveEntry(path, entries.get("mühürlü") as never, target);
+    await extractArchiveEntry(path, entries.get("ham-dosya") as never, target);
     expect(readFileSync(target).equals(readFileSync(db))).toBe(true);
     if (POSIX) {
       expect(statSync(path).mode & 0o777).toBe(0o600);
@@ -106,24 +106,17 @@ describe("writeArchive and its readers", () => {
     }
   });
 
-  test("should pass a part through the given streams on the way out", async () => {
+  test("should extract a part with the given mode", async () => {
     const { path } = await sample();
     const entries = await readArchiveEntries(path);
-    const target = join(root, "upper.txt");
-    const { Transform } = await import("node:stream");
-    const upper = new Transform({
-      transform(chunk: Buffer, _encoding, done) {
-        done(null, Buffer.from(chunk.toString("utf8").toUpperCase()));
-      },
-    });
+    const target = join(root, "manifest.json");
     await extractArchiveEntry(
       path,
       entries.get("manifest.json") as never,
       target,
-      0o640,
-      [upper]
+      0o640
     );
-    expect(readFileSync(target, "utf8")).toBe('{"A":1}');
+    expect(readFileSync(target, "utf8")).toBe('{"a":1}');
     if (POSIX) expect(statSync(target).mode & 0o777).toBe(0o640);
   });
 

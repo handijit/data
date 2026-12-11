@@ -8,7 +8,6 @@ import {
   writeArchive,
 } from "./node/archive";
 import type { ArchiveInput, WriteArchiveOptions } from "./node/archive";
-import type { BackupEncryption } from "./node/backup-crypto";
 import { createBackupService } from "./node/backup-service";
 import type {
   BackupEntry,
@@ -129,7 +128,6 @@ export type {
   ArchiveInput,
   AttachedCompanies,
   AttachedCompany,
-  BackupEncryption,
   BackupEntry,
   BackupKind,
   BackupManifest,
