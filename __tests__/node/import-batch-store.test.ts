@@ -171,3 +171,16 @@ describe("createImportSnapshotStore", () => {
     db.close();
   });
 });
+
+describe("createImportBatchStore with text ids", () => {
+  test("should keep a step that names a record by its UUIDv7", () => {
+    const db = open();
+    const store = createImportBatchStore<{ table: string; id: string }>(db);
+    const undo = [
+      { table: "party_contact", id: "0193a3c4-7e21-7a3b-9c4d-000000000001" },
+    ];
+    const id = store.insert({ ...batch(1000), undo });
+    expect(store.get(id)?.undo).toEqual(undo);
+    db.close();
+  });
+});

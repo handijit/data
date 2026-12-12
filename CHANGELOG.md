@@ -6,6 +6,16 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-12
+
+### Added
+
+- **Undo steps may name a record by its UUIDv7.** `ImportRecordId` (`number | string`) is the id
+  of an `ImportUndoEntry` and an `ImportSkip`; `createImportPipeline` and
+  `createImportBatchStore` take any step whose `id` is one, so a package whose records are keyed
+  by UUIDv7 (`@handijitcom/domain-party`'s contact import) plugs its own steps in. Batch ids stay
+  whole numbers. A program that read `ImportSkip.id` as a number narrows it with `typeof`.
+
 ## [2.0.0] - 2026-12-12
 
 Owner's decision (2026-12-12): Han Dijit desktop programs keep no "sensitive data" and no

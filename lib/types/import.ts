@@ -25,15 +25,20 @@ type ImportRequestBase = {
   kind: string;
   fileName: string;
 };
+/**
+ * The id of a record an undo step names: a 1.x program's integer key or a record's UUIDv7
+ * (`@handijitcom/data`'s ids are text).
+ */
+type ImportRecordId = number | string;
 /** One step an undo takes back. The program's own shape; the pipeline needs only the id. */
 type ImportUndoEntry = {
   table: string;
-  id: number;
+  id: ImportRecordId;
   previous?: Record<string, unknown>;
 };
-/** A record an undo could not take back, and why (shown to the user). */
+/** A record (or a batch) an undo could not take back, and why (shown to the user). */
 type ImportSkip = {
-  id: number;
+  id: ImportRecordId;
   reason: string;
 };
 /** What taking one entry (or a whole batch) back did. */
@@ -54,7 +59,7 @@ type ImportBatch = {
 /** Where committed batches and their undo steps are kept (`createImportBatchStore` in /node). */
 type ImportBatchStore<
   U extends {
-    id: number;
+    id: ImportRecordId;
   } = ImportUndoEntry,
 > = {
   insert: (batch: {
@@ -175,6 +180,7 @@ export type {
   ImportProfileSettings,
   ImportReportBase,
   ImportRequestBase,
+  ImportRecordId,
   ImportSkip,
   ImportSnapshotStore,
   ImportUndoEntry,

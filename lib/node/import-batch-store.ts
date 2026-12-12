@@ -1,6 +1,7 @@
 import type {
   ImportBatch,
   ImportBatchStore,
+  ImportRecordId,
   ImportSnapshotStore,
   ImportUndoEntry,
 } from "@handijitcom/data";
@@ -36,7 +37,7 @@ type BatchRow = {
 
 /** The import pipeline's batches in a table of the database (undo steps as JSON). */
 export const createImportBatchStore = <
-  U extends { id: number } = ImportUndoEntry,
+  U extends { id: ImportRecordId } = ImportUndoEntry,
 >(
   db: Pick<Database, "all" | "get" | "run">,
   { table = "import_batch" }: { table?: string } = {}

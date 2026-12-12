@@ -3,6 +3,7 @@ import type {
   ImportBatchStore,
   ImportCommitResult,
   ImportReportBase,
+  ImportRecordId,
   ImportRequestBase,
   ImportSkip,
   ImportSnapshotStore,
@@ -19,7 +20,7 @@ type ImportPipelineOptions<
   Request extends ImportRequestBase,
   Row,
   Report extends ImportReportBase,
-  Undo extends { id: number },
+  Undo extends { id: ImportRecordId },
 > = {
   /** The database: `transaction` must roll back on a throw and nest (`openDatabase` does). */
   db: Transactional;
@@ -98,7 +99,7 @@ export const createImportPipeline = <
   Request extends ImportRequestBase,
   Row,
   Report extends ImportReportBase,
-  Undo extends { id: number } = ImportUndoEntry,
+  Undo extends { id: ImportRecordId } = ImportUndoEntry,
 >({
   db,
   process,

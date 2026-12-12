@@ -292,3 +292,58 @@ describe("createImportPipeline", () => {
     expect(batches.saved.get(1)?.at).toBe(5000);
   });
 });
+
+describe("createImportPipeline with records keyed by UUIDv7", () => {
+  test("should keep text ids in its steps and name one it could not take back", () => {
+    type Step = { table: string; id: string };
+    const db = memoryDb();
+    const saved: Step[][] = [];
+    const batches: ImportBatchStore<Step> = {
+      insert: (batch) => saved.push([...batch.undo]),
+      get: (id) =>
+        saved[id - 1] === undefined
+          ? undefined
+          : { kind: "contacts", undo: saved[id - 1] as Step[], undoneAt: null },
+      markUndone: () => undefined,
+      keepUndo: (id, undo) => {
+        saved[id - 1] = [...undo];
+      },
+      list: () => [],
+    };
+    const ids = [
+      "0193a3c4-7e21-7a3b-9c4d-000000000001",
+      "0193a3c4-7e21-7a3b-9c4d-000000000002",
+    ];
+    const pipeline = createImportPipeline<
+      Request,
+      string,
+      ImportReportBase,
+      Step
+    >({
+      db,
+      process: (_request, rows) => ({
+        report: { createCount: rows.length, updateCount: 0, errorCount: 0 },
+        undo: rows.map((_, index) => ({
+          table: "party_contact",
+          id: ids[index] as string,
+        })),
+      }),
+      undo: (entry) => {
+        if (entry.id === ids[0]) throw new Error("in use");
+        return { done: 1, skipped: [] };
+      },
+      batches,
+      now: () => 1000,
+    });
+    pipeline.commit(REQUEST, ["a", "b"]);
+    expect(saved[0]).toEqual([
+      { table: "party_contact", id: ids[0] },
+      { table: "party_contact", id: ids[1] },
+    ]);
+    expect(pipeline.undoBatch(1)).toEqual({
+      done: 1,
+      skipped: [{ id: ids[0], reason: "in use" }],
+    });
+    expect(saved[0]).toEqual([{ table: "party_contact", id: ids[0] }]);
+  });
+});
