@@ -17,6 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { BackupError, DATA_TEXTS, DataError } from "../../lib/index";
+import type { DataRequest } from "../../lib/index";
 import { createDataClient } from "../../lib/electron";
 import {
   createBackupService,
@@ -174,6 +175,53 @@ describe("the backup service", () => {
       "before-restore"
     );
     expect(backups.directory).toBe(backupDirectory);
+    await data.stop();
+  });
+
+  test("two backups started in the same millisecond each write a whole file of their own", async () => {
+    const data = client();
+    await data.request({ type: "op", channel: "items:sample" });
+    // The clock stands still: both backups are named by the same second and millisecond.
+    const backups = service(data, { now: () => time });
+    const [first, second, third] = await Promise.all([
+      backups.create("manual"),
+      backups.create("manual"),
+      backups.create("automatic"),
+    ]);
+    const names = [first, second, third].map((entry) => entry.fileName);
+    expect(new Set(names).size).toBe(3);
+    expect(second.fileName).toMatch(/_2_elle\.yedek$/);
+    for (const entry of [first, second, third])
+      await expect(backups.inspect(entry.path)).resolves.toMatchObject({
+        manifest: { createdAt: NOW },
+      });
+    expect(
+      (await backups.list()).map((entry) => entry.fileName).sort()
+    ).toEqual([...names].sort());
+    // Nothing of the copies taken on the way is left behind.
+    expect(
+      readdirSync(backupDirectory).filter((name) => name.startsWith("."))
+    ).toEqual([]);
+    // A backup that fails does not stop the one queued after it.
+    let fail = true;
+    const flaky = service(
+      {
+        request: <T>(request: DataRequest) => {
+          if (request.type === "copy-to" && fail) {
+            fail = false;
+            return Promise.reject(new Error("disk"));
+          }
+          return data.request<T>(request);
+        },
+      },
+      { now: () => time }
+    );
+    const [lost, kept] = await Promise.allSettled([
+      flaky.create("manual"),
+      flaky.create("manual"),
+    ]);
+    expect(lost.status).toBe("rejected");
+    expect(kept).toMatchObject({ status: "fulfilled" });
     await data.stop();
   });
 

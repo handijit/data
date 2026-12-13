@@ -1,4 +1,5 @@
 import {
+  access,
   copyFile,
   mkdir,
   readdir,
@@ -8,6 +9,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 
 import { BackupError, DATA_TEXTS, DataError } from "@handijitcom/data";
@@ -391,13 +393,50 @@ export const createBackupService = <S extends object>({
     }
   };
 
-  const create = async (
+  /** A name in the backup folder no other backup or restore under way can have. */
+  const scratch = (name: string, time: number, extension = ""): string =>
+    join(
+      backupDirectory,
+      `.${name}-${String(time)}-${randomUUID()}${extension}`
+    );
+
+  const exists = (path: string): Promise<boolean> =>
+    access(path).then(
+      () => true,
+      () => false
+    );
+
+  /** The backup's file name: the second it was taken, numbered when that name is taken. */
+  const freeName = async (
+    createdAt: number,
+    kind: BackupKind
+  ): Promise<string> => {
+    const base = `${program.slug}_${stamp(createdAt)}`;
+    let name = `${base}_${kindNames[kind]}${suffix}`;
+    for (let n = 2; await exists(join(backupDirectory, name)); n += 1)
+      name = `${base}_${String(n)}_${kindNames[kind]}${suffix}`;
+    return name;
+  };
+
+  /** Backups run one at a time: two started together each get a whole file of their own. */
+  let queue: Promise<unknown> = Promise.resolve();
+
+  const create = (
+    kind: BackupKind,
+    targetPath?: string
+  ): Promise<BackupEntry> => {
+    const run = queue.then(() => createNow(kind, targetPath));
+    queue = run.catch(() => undefined);
+    return run;
+  };
+
+  const createNow = async (
     kind: BackupKind,
     targetPath?: string
   ): Promise<BackupEntry> => {
     await mkdir(backupDirectory, { recursive: true, mode: PRIVATE_FOLDER });
     const createdAt = now();
-    const temporary = join(backupDirectory, `.kopya-${String(createdAt)}.db`);
+    const temporary = scratch("kopya", createdAt, ".db");
     try {
       // One snapshot: the database copy, and its manifest and attachments read from that copy.
       const snapshot = await data.request<DataSnapshot<S>>({
@@ -433,7 +472,10 @@ export const createBackupService = <S extends object>({
         name: manifestName,
         data: new TextEncoder().encode(JSON.stringify(manifest, null, 2)),
       });
-      const fileName = `${program.slug}_${stamp(createdAt)}_${kindNames[kind]}${suffix}`;
+      const fileName =
+        targetPath === undefined
+          ? await freeName(createdAt, kind)
+          : basename(targetPath);
       const path = targetPath ?? join(backupDirectory, fileName);
       await writeWhole(path, files, new Date(createdAt));
       if (targetPath === undefined)
@@ -573,11 +615,11 @@ export const createBackupService = <S extends object>({
     // database's own user_version decides (an old manifest can be wrong about it).
     const folder =
       upgrade !== undefined && !("schemas" in manifest)
-        ? join(backupDirectory, `.geri-yukleme-${String(now())}`)
+        ? scratch("geri-yukleme", now())
         : null;
     const temporary =
       folder === null
-        ? join(backupDirectory, `.geri-yukleme-${String(now())}.db`)
+        ? scratch("geri-yukleme", now(), ".db")
         : join(folder, databaseName);
     try {
       if (folder !== null)

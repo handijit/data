@@ -141,8 +141,18 @@ const V4 = `
 ALTER TABLE data_import_profile ADD COLUMN watched_folder TEXT;
 `;
 
+// 2.2.0: the company's logo as a printout embeds it (D30): one row, the image's bytes and type.
+const V5 = `
+CREATE TABLE data_company_logo (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  mime TEXT NOT NULL CHECK (mime IN ('image/png', 'image/jpeg', 'image/webp')),
+  bytes BLOB NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`;
+
 /** The steps of `@handijitcom/data`'s own tables (`DATA_TABLES`), for `migrateModule`. */
-export const DATA_SCHEMA_STEPS: readonly string[] = [V1, V2, V3, V4];
+export const DATA_SCHEMA_STEPS: readonly string[] = [V1, V2, V3, V4, V5];
 
 /**
  * Makes or brings up `@handijitcom/data`'s own tables (`data_company`, `data_node`,

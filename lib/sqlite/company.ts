@@ -1,4 +1,4 @@
-import { DATA_TABLES } from "@handijitcom/data";
+import { DATA_TABLES, DataError } from "@handijitcom/data";
 
 import type { DataContext } from "./context";
 import type { Store, WriteOptions } from "./store";
@@ -83,4 +83,77 @@ export const updateCompany = (
       "updateCompany: the file has no company yet (initCompany)"
     );
   return store(context).update(company.id, version, patch, options);
+};
+
+/** The image types a logo may be, as its bytes show them. */
+export type CompanyLogoMime = "image/png" | "image/jpeg" | "image/webp";
+
+/** The company's logo as a printout embeds it (D30): the image's bytes and type. */
+export type CompanyLogo = { bytes: Uint8Array; mime: CompanyLogoMime };
+
+/** The largest logo kept: 1 MB. */
+export const COMPANY_LOGO_MAX_BYTES = 1_048_576;
+
+const startsWith = (bytes: Uint8Array, at: number, ascii: string): boolean =>
+  [...ascii].every((char, index) => bytes[at + index] === char.charCodeAt(0));
+
+/** An image's type by its first bytes (PNG, JPEG, WebP), or null for anything else. */
+const logoMimeOf = (bytes: Uint8Array): CompanyLogoMime | null =>
+  startsWith(bytes, 0, "\x89PNG\r\n\x1a\n")
+    ? "image/png"
+    : bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+      ? "image/jpeg"
+      : startsWith(bytes, 0, "RIFF") && startsWith(bytes, 8, "WEBP")
+        ? "image/webp"
+        : null;
+
+/**
+ * The company's logo (`data_company_logo`), read in the data process so a printout embeds it
+ * (`data:<mime>;base64,…`); null when none is set. It travels with the file, so a backup
+ * carries it.
+ */
+export const readCompanyLogo = (context: DataContext): CompanyLogo | null => {
+  const row = context.db
+    .prepare("SELECT mime, bytes FROM data_company_logo WHERE id = 1")
+    .get() as { mime: CompanyLogoMime; bytes: Uint8Array } | undefined;
+  return row === undefined
+    ? null
+    : { bytes: new Uint8Array(row.bytes), mime: row.mime };
+};
+
+/**
+ * Sets the company's logo from the image's bytes (its type read from them), or removes it
+ * (`null`). Anything but a PNG, JPEG or WebP image is refused as `INVALID` (`logoNotImage`),
+ * more than `COMPANY_LOGO_MAX_BYTES` as `INVALID` (`logoTooLarge`); a file with no company yet
+ * throws `TypeError`. Keep the attachment's id in `logo_document_id` as before; this is the
+ * copy a printout reads.
+ */
+export const writeCompanyLogo = (
+  context: DataContext,
+  bytes: Uint8Array | null
+): CompanyLogo | null => {
+  if (readCompany(context) === null)
+    throw new TypeError(
+      "writeCompanyLogo: the file has no company yet (initCompany)"
+    );
+  if (bytes === null) {
+    context.db.prepare("DELETE FROM data_company_logo WHERE id = 1").run();
+    return null;
+  }
+  const refuse = (message: string, reason: string): never => {
+    throw new DataError(message, "INVALID", {
+      fields: [{ field: "logo", message }],
+      details: { reason },
+    });
+  };
+  if (bytes.byteLength > COMPANY_LOGO_MAX_BYTES)
+    refuse(context.texts.logoTooLarge, "logoTooLarge");
+  const mime =
+    logoMimeOf(bytes) ?? refuse(context.texts.logoNotImage, "logoNotImage");
+  context.db
+    .prepare(
+      "INSERT INTO data_company_logo (id, mime, bytes, updated_at) VALUES (1, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET mime = excluded.mime, bytes = excluded.bytes, updated_at = excluded.updated_at"
+    )
+    .run(mime, bytes, context.now());
+  return { bytes: new Uint8Array(bytes), mime };
 };

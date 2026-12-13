@@ -6,6 +6,25 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-13
+
+### Added
+
+- **The company's logo for printouts** (D30): `readCompanyLogo(context)` answers `{ bytes, mime }`
+  (or null) in the data process, `writeCompanyLogo(context, bytes | null)` keeps a PNG, JPEG or
+  WebP image (its type read from its bytes, at most `COMPANY_LOGO_MAX_BYTES`, 1 MB; anything
+  else `INVALID` with `logoNotImage` or `logoTooLarge`). It lives in the new auxiliary table
+  `data_company_logo` (schema step 5 of `data`), so a backup carries it. `logo_document_id`
+  stays as it is.
+
+### Fixed
+
+- **Two backups started together no longer collide.** `createBackupService` named its
+  intermediate copy by the millisecond and the backup by the second, so a second backup started
+  at the same moment failed ("table … already exists") or overwrote the first. Backups now run
+  one at a time, every intermediate copy (and a restore's) has a random name of its own, and a
+  backup name already taken in that second is numbered (`…_2_elle.zip`).
+
 ## [2.1.0] - 2026-12-12
 
 ### Added

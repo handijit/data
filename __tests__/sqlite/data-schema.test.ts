@@ -24,6 +24,7 @@ const DATA_TABLE_NAMES = [
   "data_legacy_map",
   "data_import_profile",
   "data_legacy_origin",
+  "data_company_logo",
 ];
 
 describe("COMMON_COLUMNS_SQL and SEARCH_COLUMN_SQL", () => {
@@ -94,8 +95,8 @@ describe("migrateDataTables", () => {
       to: DATA_SCHEMA_STEPS.length,
     });
     for (const name of DATA_TABLE_NAMES) expect(hasTable(db, name)).toBe(true);
-    expect(moduleSchemaVersion(db, "data")).toBe(4);
-    expect(migrateDataTables(db)).toEqual({ from: 4, to: 4 });
+    expect(moduleSchemaVersion(db, "data")).toBe(5);
+    expect(migrateDataTables(db)).toEqual({ from: 5, to: 5 });
     const profile = (
       db.prepare("PRAGMA table_info(data_import_profile)").all() as {
         name: string;
@@ -110,7 +111,7 @@ describe("migrateDataTables", () => {
     db.exec(
       "CREATE TABLE data_schema (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); INSERT INTO data_schema VALUES (1, 1)"
     );
-    expect(migrateDataTables(db)).toEqual({ from: 1, to: 4 });
+    expect(migrateDataTables(db)).toEqual({ from: 1, to: 5 });
     expect(hasTable(db, "data_legacy_origin")).toBe(true);
   });
 

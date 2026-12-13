@@ -122,6 +122,7 @@ const SQLITE_EXPORTS = [
   "applyKeyedRows",
   "COMMON_COLUMNS_SQL",
   "countSamples",
+  "COMPANY_LOGO_MAX_BYTES",
   "createCompanyStore",
   "createDataContext",
   "createImportProfiles",
@@ -156,6 +157,7 @@ const SQLITE_EXPORTS = [
   "notSampleSql",
   "purgeRecord",
   "readCompany",
+  "readCompanyLogo",
   "readDataArchive",
   "readLegacyOrigin",
   "readNode",
@@ -170,6 +172,7 @@ const SQLITE_EXPORTS = [
   "sha256Hex",
   "undoKeyedEntry",
   "updateCompany",
+  "writeCompanyLogo",
   "writeLegacyOrigin",
 ] as const;
 

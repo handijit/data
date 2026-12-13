@@ -116,6 +116,10 @@ export const DATA_TEXTS = {
     archiveRestored: "Arşivden geri yüklendi",
     profileNameTaken:
       "Bu adla kayıtlı bir içe aktarma biçimi var. Başka bir ad verin ya da var olanı güncelleyin.",
+    logoNotImage:
+      "Logo PNG, JPEG ya da WebP biçiminde bir resim olmalı. Logonuzu bu biçimlerden birinde kaydedip yeniden seçin.",
+    logoTooLarge:
+      "Logo dosyası 1 MB'tan büyük. Logonun daha küçük bir kopyasını seçin.",
   },
   /** How a cell reads in a wizard's sample. */
   cells: {

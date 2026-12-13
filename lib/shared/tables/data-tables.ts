@@ -43,6 +43,20 @@ export const DATA_TABLES = /* @__PURE__ */ Object.freeze({
     description:
       "The company this data file is (one row; synced to its branches).",
   }),
+  companyLogo: /* @__PURE__ */ defineTable({
+    name: "data_company_logo",
+    prefix: PREFIX,
+    class: "auxiliary",
+    columns: {
+      id: { type: "integer" },
+      mime: { type: "text" },
+      bytes: { type: "blob" },
+      updated_at: { type: "instant" },
+    },
+    key: ["id"],
+    description:
+      "The company's logo as a printout embeds it: the image's bytes and type (one row).",
+  }),
   node: /* @__PURE__ */ defineTable({
     name: "data_node",
     prefix: PREFIX,

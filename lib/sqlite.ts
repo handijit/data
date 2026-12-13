@@ -1,12 +1,20 @@
 // The contract layer over a program's own node:sqlite connection. The list below IS the entry's
 // public contract; this file holds no logic.
 import {
+  COMPANY_LOGO_MAX_BYTES,
   createCompanyStore,
   initCompany,
   readCompany,
+  readCompanyLogo,
   updateCompany,
+  writeCompanyLogo,
 } from "./sqlite/company";
-import type { CompanyInput, CompanyRow } from "./sqlite/company";
+import type {
+  CompanyInput,
+  CompanyLogo,
+  CompanyLogoMime,
+  CompanyRow,
+} from "./sqlite/company";
 import {
   hasTable,
   identifier,
@@ -147,6 +155,7 @@ import type {
 } from "./sqlite/undo-stack";
 
 export {
+  COMPANY_LOGO_MAX_BYTES,
   applyKeyedRows,
   COMMON_COLUMNS_SQL,
   countSamples,
@@ -184,6 +193,7 @@ export {
   notSampleSql,
   purgeRecord,
   readCompany,
+  readCompanyLogo,
   readDataArchive,
   readLegacyOrigin,
   readNode,
@@ -198,6 +208,7 @@ export {
   sha256Hex,
   undoKeyedEntry,
   updateCompany,
+  writeCompanyLogo,
   writeLegacyOrigin,
 };
 export type {
@@ -208,6 +219,8 @@ export type {
   ArchiveSchema,
   ArchiveTable,
   CompanyInput,
+  CompanyLogo,
+  CompanyLogoMime,
   CompanyRow,
   DataArchive,
   DataContext,

@@ -133,7 +133,9 @@ describe("restoring a 1.x backup through an upgrade", () => {
     await expect(
       backups.restore(old.path, { upgrade: upgradeAdding(seen) })
     ).resolves.toMatchObject({ health: "ok", items: SAMPLE_SIZE + 1 });
-    expect(dirname(seen.path as string)).toMatch(/\.geri-yukleme-\d+$/);
+    expect(dirname(seen.path as string)).toMatch(
+      /\.geri-yukleme-\d+-[0-9a-f-]{36}$/
+    );
     expect(seen.attachments?.map((file) => file.name)).toEqual([PHOTO]);
     expect(seen.bytes).toEqual([PHOTO_BYTES]);
     // The photos went where the upgrade put them; the old folder gets none of them.

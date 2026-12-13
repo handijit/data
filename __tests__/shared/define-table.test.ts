@@ -524,6 +524,7 @@ describe("schemaTable, DATA_TABLES", () => {
     expect(registry.list().map((table) => table.name)).toEqual([
       "data_schema",
       "data_company",
+      "data_company_logo",
       "data_node",
       "data_journal",
       "data_merge_map",

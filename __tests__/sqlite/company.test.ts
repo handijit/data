@@ -1,11 +1,14 @@
 import { describe, expect, test } from "vitest";
 
-import { newId } from "../../lib/index";
+import { DATA_TEXTS, newId } from "../../lib/index";
 import {
+  COMPANY_LOGO_MAX_BYTES,
   createCompanyStore,
   initCompany,
   readCompany,
+  readCompanyLogo,
   updateCompany,
+  writeCompanyLogo,
 } from "../../lib/sqlite";
 import { codeOf, openShop } from "../support/sqlite-fixtures";
 
@@ -82,5 +85,70 @@ describe("company records", () => {
     const store = createCompanyStore(context);
     expect(store.table.name).toBe("data_company");
     expect(store.list()).toEqual([]);
+  });
+
+  describe("the logo", () => {
+    const PNG = Uint8Array.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3,
+    ]);
+    const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 9]);
+    const WEBP = new TextEncoder().encode("RIFF\0\0\0\0WEBPVP8 ");
+
+    test("should keep the image a printout embeds, its type read from its bytes", () => {
+      const { context } = openShop();
+      initCompany(context, { id: newId(), name: "Merkez" });
+      expect(readCompanyLogo(context)).toBeNull();
+      expect(writeCompanyLogo(context, PNG)).toEqual({
+        bytes: PNG,
+        mime: "image/png",
+      });
+      expect(readCompanyLogo(context)).toEqual({
+        bytes: PNG,
+        mime: "image/png",
+      });
+      expect(writeCompanyLogo(context, JPEG)?.mime).toBe("image/jpeg");
+      expect(readCompanyLogo(context)).toEqual({
+        bytes: JPEG,
+        mime: "image/jpeg",
+      });
+      expect(writeCompanyLogo(context, WEBP)?.mime).toBe("image/webp");
+      expect(writeCompanyLogo(context, null)).toBeNull();
+      expect(readCompanyLogo(context)).toBeNull();
+      expect(writeCompanyLogo(context, null)).toBeNull();
+    });
+
+    test("should refuse what is not a PNG, JPEG or WebP image, or too large", () => {
+      const { context } = openShop();
+      initCompany(context, { id: newId(), name: "Merkez" });
+      for (const bytes of [
+        new TextEncoder().encode("<svg></svg>"),
+        new TextEncoder().encode("RIFF\0\0\0\0WAVEfmt "),
+        Uint8Array.from([0xff, 0xd8, 0x00]),
+        new Uint8Array(0),
+      ])
+        expect(() => writeCompanyLogo(context, bytes)).toThrow(
+          expect.objectContaining({
+            code: "INVALID",
+            message: DATA_TEXTS.store.logoNotImage,
+            fields: [{ field: "logo", message: DATA_TEXTS.store.logoNotImage }],
+            details: { reason: "logoNotImage" },
+          })
+        );
+      const large = new Uint8Array(COMPANY_LOGO_MAX_BYTES + 1);
+      large.set(PNG);
+      expect(() => writeCompanyLogo(context, large)).toThrow(
+        expect.objectContaining({
+          code: "INVALID",
+          details: { reason: "logoTooLarge" },
+        })
+      );
+      expect(readCompanyLogo(context)).toBeNull();
+    });
+
+    test("should need the company first", () => {
+      expect(() => writeCompanyLogo(openShop().context, null)).toThrow(
+        "writeCompanyLogo: the file has no company yet (initCompany)"
+      );
+    });
   });
 });
