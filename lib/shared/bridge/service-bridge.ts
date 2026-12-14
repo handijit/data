@@ -166,65 +166,147 @@ export const createServiceClient = <
   return client as ServiceClient<Api, Methods>;
 };
 
+/** Answers one call at once, in the data process: an `ops` entry passes what main sent. */
+export type SyncServiceDispatcher<Context = undefined> = (
+  method: unknown,
+  args: unknown,
+  context?: Context
+) => ServiceReply;
+
+/** Whether `value` is a promise or anything else `await` would wait for. */
+export const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  (typeof value === "object" || typeof value === "function") &&
+  value !== null &&
+  typeof (value as { then?: unknown }).then === "function";
+
 /**
- * The dispatcher half of a service bridge, for main's IPC handler or the data process: runs the
- * named method with the arguments and answers its value, or the refusal as plain data. Refusals
- * are `ServiceError`s (every package's error class, `DataError` included) and what `isRefusal`
- * accepts; a name outside `methods`, arguments that are not a list, and a write while
- * `readOnly()` are refused without calling the service. Any other error (a bug, a full disk the
- * data layer did not name) is thrown for the host to log.
+ * What both dispatchers share: the checks made before the service runs (`begin` answers a
+ * refusal, or the call to make) and the reading of what it threw (`fail` answers a refusal, or
+ * throws a bug again).
  */
-export const createServiceDispatcher = <
-  Api,
-  Methods extends MethodName<Api> = MethodName<Api>,
-  Context = undefined,
->({
-  methods,
-  service,
-  writes = [],
-  readOnly = () => false,
-  isRefusal = () => false,
-  texts: overrides = {},
-}: ServiceDispatcherOptions<
-  Api,
-  Methods,
-  Context
->): ServiceDispatcher<Context> => {
-  assertMethods("createServiceDispatcher", methods);
+const prepareDispatch = <Api, Methods extends MethodName<Api>, Context>(
+  caller: string,
+  {
+    methods,
+    service,
+    writes = [],
+    readOnly = () => false,
+    isRefusal = () => false,
+    texts: overrides = {},
+  }: ServiceDispatcherOptions<Api, Methods, Context>
+): {
+  begin: (
+    method: unknown,
+    args: unknown,
+    context: Context | undefined
+  ) => { refusal: ServiceReply } | { call: () => unknown };
+  fail: (error: unknown) => ServiceReply;
+} => {
+  assertMethods(caller, methods);
   const texts = { ...DATA_TEXTS.service, ...overrides };
   const known: ReadonlySet<string> = new Set(methods);
   const writing: ReadonlySet<string> = new Set(writes);
   for (const method of writing)
     if (!known.has(method))
       throw new TypeError(
-        `createServiceDispatcher: writes names ${method}, which is not in methods`
+        `${caller}: writes names ${method}, which is not in methods`
       );
   const refuse = (code: string, message: string): ServiceReply => ({
     ok: false,
     error: { name: "ServiceError", code, message, fields: [], details: {} },
   });
-  return async (method, args, context) => {
-    if (typeof method !== "string" || !known.has(method))
-      return refuse("UNKNOWN_METHOD", texts.unknownMethod);
-    if (!Array.isArray(args))
-      return refuse("INVALID_INPUT", texts.invalidInput);
-    if (writing.has(method) && readOnly())
-      return refuse("READ_ONLY", texts.readOnly);
-    const target =
-      typeof service === "function"
-        ? (service as (context: Context) => Api)(context as Context)
-        : service;
-    try {
-      const call = (target as Record<string, (...input: unknown[]) => unknown>)[
-        method
-      ] as (...input: unknown[]) => unknown;
-      return { ok: true, value: await call.apply(target, args) };
-    } catch (error) {
+  return {
+    begin: (method, args, context) => {
+      if (typeof method !== "string" || !known.has(method))
+        return { refusal: refuse("UNKNOWN_METHOD", texts.unknownMethod) };
+      if (!Array.isArray(args))
+        return { refusal: refuse("INVALID_INPUT", texts.invalidInput) };
+      if (writing.has(method) && readOnly())
+        return { refusal: refuse("READ_ONLY", texts.readOnly) };
+      return {
+        call: () => {
+          const target =
+            typeof service === "function"
+              ? (service as (context: Context) => Api)(context as Context)
+              : service;
+          const run = (
+            target as Record<string, (...input: unknown[]) => unknown>
+          )[method] as (...input: unknown[]) => unknown;
+          return run.apply(target, args);
+        },
+      };
+    },
+    fail: (error) => {
       if (isServiceError(error))
         return { ok: false, error: toServiceFailure(error) };
       if (isRefusal(error)) return refuse("INVALID_INPUT", texts.invalidInput);
       throw error;
+    },
+  };
+};
+
+/**
+ * The dispatcher half of a service bridge, for main's IPC handler: runs the named method with
+ * the arguments and answers (a promise of) its value, or the refusal as plain data. Refusals
+ * are `ServiceError`s (every package's error class, `DataError` included) and what `isRefusal`
+ * accepts; a name outside `methods`, arguments that are not a list, and a write while
+ * `readOnly()` are refused without calling the service. Any other error (a bug, a full disk the
+ * data layer did not name) is thrown for the host to log. The data process answers at once:
+ * its `ops` use `createSyncServiceDispatcher`.
+ */
+export const createServiceDispatcher = <
+  Api,
+  Methods extends MethodName<Api> = MethodName<Api>,
+  Context = undefined,
+>(
+  options: ServiceDispatcherOptions<Api, Methods, Context>
+): ServiceDispatcher<Context> => {
+  const { begin, fail } = prepareDispatch("createServiceDispatcher", options);
+  return async (method, args, context) => {
+    const step = begin(method, args, context);
+    if ("refusal" in step) return step.refusal;
+    try {
+      return { ok: true, value: await step.call() };
+    } catch (error) {
+      return fail(error);
     }
+  };
+};
+
+/**
+ * The dispatcher half of a service bridge for the data process's `ops`, which answer at once
+ * (SQLite is synchronous and the data host posts what an op returns): the same checks and
+ * refusals as `createServiceDispatcher`, but it answers the `ServiceReply` itself, never a
+ * promise. A method that answers a promise is a bug: `TypeError` (its rejection is kept from
+ * ending the process).
+ */
+export const createSyncServiceDispatcher = <
+  Api,
+  Methods extends MethodName<Api> = MethodName<Api>,
+  Context = undefined,
+>(
+  options: ServiceDispatcherOptions<Api, Methods, Context>
+): SyncServiceDispatcher<Context> => {
+  const { begin, fail } = prepareDispatch(
+    "createSyncServiceDispatcher",
+    options
+  );
+  return (method, args, context) => {
+    const step = begin(method, args, context);
+    if ("refusal" in step) return step.refusal;
+    let value: unknown;
+    try {
+      value = step.call();
+    } catch (error) {
+      return fail(error);
+    }
+    if (isThenable(value)) {
+      value.then(undefined, () => undefined);
+      throw new TypeError(
+        `createSyncServiceDispatcher: ${String(method)} answered a promise; a data process service answers at once`
+      );
+    }
+    return { ok: true, value };
   };
 };
 

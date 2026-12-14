@@ -6,6 +6,27 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-14
+
+### Added
+
+- **`createSyncServiceDispatcher`** (and `SyncServiceDispatcher`): the service bridge's
+  dispatcher for the data process's `ops`, which answer at once. Same options and refusals as
+  `createServiceDispatcher`; it answers the `ServiceReply` itself, and a method that answers a
+  promise is a `TypeError` (its rejection is kept quiet). `isThenable` and `internalFailure`
+  are exported with it.
+- `DATA_TEXTS.host.internal`: the sentence of a request whose answer could not be sent.
+
+### Fixed
+
+- **One bad answer no longer ends the data process** (oto-servis audit DA01). An op that
+  answered a promise, or an answer structured clone refuses (a function, a class instance),
+  made `serveDataProcess`'s `postMessage` throw and the whole process stop. Now the data host
+  answers a promise as an `INTERNAL` `ServiceError` (and keeps its rejection from ending the
+  process), `serveDataProcess` sends any answer it cannot copy as the same failure (option
+  `texts`), and `createDataClient` logs an `INTERNAL` failure's details (request, channel,
+  reason). Only that request fails.
+
 ## [2.2.0] - 2026-12-13
 
 ### Added

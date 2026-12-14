@@ -26,7 +26,10 @@ type DataPort = {
   kill: () => boolean;
 };
 
-/** Where the client reports a slow request and a process that stopped. */
+/**
+ * Where the client reports a slow request, a process that stopped and an answer the process
+ * could not send (`INTERNAL`).
+ */
 type DataLogger = {
   warn: (message: string, context?: Record<string, unknown>) => void;
   error: (message: string, context?: Record<string, unknown>) => void;
@@ -137,7 +140,14 @@ export const createDataClient = ({
       const entry = settle(reply.id);
       if (entry === undefined) return;
       if (reply.ok) entry.resolve(reply.result);
-      else entry.reject(dataErrorOf(reply.error));
+      else {
+        // The data process could not send what a handler answered (a bug): the log says which.
+        if (reply.error.code === "INTERNAL")
+          logger.error("The data process could not answer a request", {
+            ...reply.error.details,
+          });
+        entry.reject(dataErrorOf(reply.error));
+      }
     });
     child.on("exit", (code) => {
       forget(child);

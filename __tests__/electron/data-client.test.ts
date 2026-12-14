@@ -83,6 +83,29 @@ describe("createDataClient", () => {
     await data.stop();
   });
 
+  test("logs an answer the data process could not send, and fails only that request", async () => {
+    const error = vi.fn();
+    const data = createDataClient({
+      spawn: () => inProcessPort(),
+      init,
+      logger: { warn: vi.fn(), error },
+    });
+    const failure = await data
+      .request({ type: "op", channel: "fail:async" })
+      .catch((caught: unknown) => caught);
+    expect(failure).toMatchObject({
+      name: "ServiceError",
+      code: "INTERNAL",
+      message: DATA_TEXTS.host.internal,
+    });
+    expect(error).toHaveBeenCalledWith(
+      "The data process could not answer a request",
+      { request: "op", channel: "fail:async", reason: "async-answer" }
+    );
+    expect(await data.request({ type: "op", channel: "items:count" })).toBe(0);
+    await data.stop();
+  });
+
   test("starts the process again after it died, and fails the calls that were running", async () => {
     const ports: ReturnType<typeof inProcessPort>[] = [];
     const data = client(() => {

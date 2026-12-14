@@ -179,7 +179,7 @@ and applies them with the merge helpers and the journal here.
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DataError`, `BackupError`, `SchemaTooNewError`                                                                                                                                                                                           | A failure with a sentence for the user (`message`) and a `code`. One class for every entry.                                                 |
 | `ServiceError<Code>`, `isServiceError(value, name?)`, `toServiceFailure`, `serviceErrorFrom`, `isServiceFailure`                                                                                                                          | The base of every package's error class: `{ name, code, message, fields, details }`, plain data with `toJSON`. `DataError` extends it.      |
-| `createServiceClient({ methods, invoke, errors? })`, `createServiceDispatcher({ methods, service, writes?, readOnly?, isRefusal?, texts? })`, `createLocalClient`                                                                         | A service bridge: one method list gives the page's client and main's dispatcher; refusals keep their class, code, fields and details.       |
+| `createServiceClient({ methods, invoke, errors? })`, `createServiceDispatcher({ methods, service, writes?, readOnly?, isRefusal?, texts? })`, `createSyncServiceDispatcher` (the data process's ops), `createLocalClient`                 | A service bridge: one method list gives the page's client and main's dispatcher; refusals keep their class, code, fields and details.       |
 | `newId<Entity>()`, `isId`, `idTime`, `createIdGenerator`, `uuidV7From`, `Id<Entity>`                                                                                                                                                      | UUIDv7 ids (RFC 9562, growing within a process), branded by entity for the type checker.                                                    |
 | `nowUtc()`, `createUtcClock({ now?, after? })`, `toInstant`, `isInstant`, `isCalendarDate`                                                                                                                                                | Instants as `2026-11-12T07:05:31.123Z`, never going back; calendar days `YYYY-MM-DD`.                                                       |
 | `defineTable(spec)`, `createTableRegistry(...tables)`, `columnsOf`, `COMMON_COLUMNS`, `DATA_TABLES`, `schemaTable(prefix)`                                                                                                                | Table declarations with their class, local, bond and scaled columns, checked against the contract; a registry in sync order.                |
@@ -285,13 +285,13 @@ Types: `SqlConnection`, `SqlStatement`, `SqlValue`, `Transaction`, `DataContext`
 
 ### Electron (`@handijitcom/data/electron`)
 
-| Name                                                                     | What it does                                                                  |
-| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| `createDataClient({ spawn, init, logger, slowMs?, timeoutMs?, texts? })` | One promise per request; a dead process is started again on the next request. |
-| `forkDataProcess(utilityProcess, modulePath, { serviceName })`           | The `spawn` for it, with `--expose-gc`.                                       |
-| `serveDataProcess(parentPort, host, { restAfterMs?, onExit? })`          | The utility process's entry: answers, copies on a thread, rests when idle.    |
-| `serveServiceOverIpc({ ipcMain, channel, dispatch, allow, context? })`   | A service's handler in main: the sender check, then the dispatcher.           |
-| `ipcInvoke(ipcRenderer, channel)`                                        | The preload's `invoke` for `createServiceClient`.                             |
+| Name                                                                     | What it does                                                                                                             |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `createDataClient({ spawn, init, logger, slowMs?, timeoutMs?, texts? })` | One promise per request; a dead process is started again on the next request.                                            |
+| `forkDataProcess(utilityProcess, modulePath, { serviceName })`           | The `spawn` for it, with `--expose-gc`.                                                                                  |
+| `serveDataProcess(parentPort, host, { restAfterMs?, onExit?, texts? })`  | The utility process's entry: answers, copies on a thread, rests when idle; an answer it cannot send fails as `INTERNAL`. |
+| `serveServiceOverIpc({ ipcMain, channel, dispatch, allow, context? })`   | A service's handler in main: the sender check, then the dispatcher.                                                      |
+| `ipcInvoke(ipcRenderer, channel)`                                        | The preload's `invoke` for `createServiceClient`.                                                                        |
 
 ## Guides
 
@@ -648,6 +648,31 @@ const cari = createServiceClient<CariApi>({
 
 A `ServiceError` thrown in the data process reaches main whole too: the data host sends its
 name, fields and details, and the client rebuilds them on the `DataError` it rejects with.
+
+A service answered **in the data process** goes through an `op` channel, and the data host
+posts what an op returns at once: use `createSyncServiceDispatcher` there (same options, it
+answers the `ServiceReply` itself, and a method that answers a promise is a `TypeError`):
+
+```ts
+// data process: one op channel carries { method, args }
+const dispatch = createSyncServiceDispatcher<Records>({
+  methods,
+  service: store,
+});
+const ops = {
+  records: (input: unknown) => {
+    const { method, args } = (input ?? {}) as {
+      method?: unknown;
+      args?: unknown;
+    };
+    return dispatch(method, args);
+  },
+};
+```
+
+An answer the data process cannot send (a promise, a function, anything structured clone
+refuses) fails only its request, as an `INTERNAL` `ServiceError` (`DATA_TEXTS.host.internal`)
+whose details main's client logs; the process stays up.
 
 ### Moving a 1.x file
 

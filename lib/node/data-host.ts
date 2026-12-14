@@ -14,7 +14,9 @@ import { dirname, join } from "node:path";
 import {
   DATA_TEXTS,
   DataError,
+  internalFailure,
   isServiceError,
+  isThenable,
   toServiceFailure,
 } from "@handijitcom/data";
 import type {
@@ -676,7 +678,18 @@ export const createDataHost = <S extends object>({
   const answer = (id: number, request: DataRequest): DataReply => {
     try {
       actor = request.type === "op" ? (request.actorId ?? null) : null;
-      return { id, ok: true, result: handle(request) };
+      const result = handle(request);
+      // An op answers at once; a promise cannot cross the port (it would end the process) and
+      // its rejection must not either. Main logs the INTERNAL answer's details.
+      if (isThenable(result)) {
+        result.then(undefined, () => undefined);
+        return {
+          id,
+          ok: false,
+          error: internalFailure(texts.internal, request, "async-answer"),
+        };
+      }
+      return { id, ok: true, result };
     } catch (error) {
       return failed(id, error);
     } finally {

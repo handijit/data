@@ -22,6 +22,8 @@ export const DATA_TEXTS = {
     schemaTooNew:
       "Veri dosyası programın daha yeni bir sürümüyle yazılmış; bu sürüm onu açamaz. Kayıtlarınız değiştirilmedi. Açmak için programı güncelleyin.",
     notInitialised: "Veri dosyası açılmadı. Programı kapatıp yeniden açın.",
+    internal:
+      "İşlem programdaki bir hata yüzünden yanıtlanamadı. Kayıtlarınızı denetleyip yeniden deneyin; sürerse programı güncelleyin ya da destek ekibine yazın.",
   },
   /** What main says when the data process does not answer. */
   client: {

@@ -159,6 +159,31 @@ describe("the data host", () => {
     host.close();
   });
 
+  test("an op that answers a promise fails as INTERNAL, and the host keeps answering", async () => {
+    const { ask, host } = start();
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    for (const channel of ["fail:async", "fail:async-rejected"])
+      expect(ask({ type: "op", channel })).toEqual({
+        ok: false,
+        error: {
+          message: DATA_TEXTS.host.internal,
+          code: "INTERNAL",
+          name: "ServiceError",
+          details: { request: "op", channel, reason: "async-answer" },
+        },
+      });
+    // The rejection is kept from ending the process.
+    await new Promise((resolve) => setImmediate(resolve));
+    process.off("unhandledRejection", unhandled);
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(ask({ type: "op", channel: "items:count" })).toEqual({
+      ok: true,
+      result: 0,
+    });
+    host.close();
+  });
+
   test("before init it says it is not initialised, and lists no attachments", () => {
     const host = createFixtureHost();
     expect(host.answer(1, { type: "manifest" })).toMatchObject({

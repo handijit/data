@@ -1,4 +1,12 @@
-import type { DataHostApi, DataMessage, DataReply } from "@handijitcom/data";
+import { DATA_TEXTS, internalFailure, isThenable } from "@handijitcom/data";
+import type {
+  DataHostApi,
+  DataMessage,
+  DataReply,
+  DataRequest,
+  DataTexts,
+  InternalFailureReason,
+} from "@handijitcom/data";
 
 import type { DataPort } from "./data-client";
 
@@ -64,6 +72,8 @@ type DataProcessServer = { stop: () => void };
  * The data process's entry: answers main's requests through the parent port, one at a time
  * (a backup's copy on its own thread, so the screens are answered meanwhile), and gives memory
  * back after `restAfterMs` of quiet. Call it with `process.parentPort` in the utility process.
+ * An answer the port cannot send (a promise, a function, anything structured clone refuses)
+ * becomes an `INTERNAL` failure for that request alone, which main logs; the process stays up.
  */
 export const serveDataProcess = (
   parentPort: ParentPort,
@@ -71,15 +81,44 @@ export const serveDataProcess = (
   {
     restAfterMs = 3000,
     onExit,
+    texts: customTexts = {},
   }: {
     /** Quiet time before the host rests. Default 3 s. */
     restAfterMs?: number;
     /** Registers the host's close for the process's exit (`process.on("exit", …)`). */
     onExit?: (close: () => void) => void;
+    /** Replaces `DATA_TEXTS.host.internal` (the sentence of an answer that could not be sent). */
+    texts?: Partial<DataTexts["host"]>;
   } = {}
 ): DataProcessServer => {
+  const texts = { ...DATA_TEXTS.host, ...customTexts };
   let resting: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
+
+  const failure = (
+    reply: DataReply,
+    request: DataRequest,
+    reason: InternalFailureReason,
+    cause?: unknown
+  ): DataReply => ({
+    id: reply.id,
+    ok: false,
+    error: internalFailure(texts.internal, request, reason, cause),
+  });
+  /** Sends an answer; one the port cannot copy fails its request, never the process. */
+  const post = (request: DataRequest, reply: DataReply): void => {
+    if (reply.ok && isThenable(reply.result)) {
+      // Its rejection must not end the process either.
+      reply.result.then(undefined, () => undefined);
+      parentPort.postMessage(failure(reply, request, "async-answer"));
+      return;
+    }
+    try {
+      parentPort.postMessage(reply);
+    } catch (error) {
+      parentPort.postMessage(failure(reply, request, "not-cloneable", error));
+    }
+  };
 
   const quiet = (): void => {
     if (resting !== null) clearTimeout(resting);
@@ -100,13 +139,14 @@ export const serveDataProcess = (
     if (stopped) return;
     quiet();
     if (data.request.type === "copy-to") {
-      void host.answerCopy(data.id, data.request).then((reply) => {
-        parentPort.postMessage(reply);
+      const { request } = data;
+      void host.answerCopy(data.id, request).then((reply) => {
+        post(request, reply);
         restLater();
       });
       return;
     }
-    parentPort.postMessage(host.answer(data.id, data.request));
+    post(data.request, host.answer(data.id, data.request));
     restLater();
   });
   onExit?.(() => host.close());

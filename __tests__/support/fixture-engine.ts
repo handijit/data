@@ -128,6 +128,9 @@ export const createFixtureHost = (
           "fail:plain": () => {
             throw "a string";
           },
+          // A bug: an op that answers a promise (an async dispatcher), resolved or rejected.
+          "fail:async": () => Promise.resolve(1),
+          "fail:async-rejected": () => Promise.reject(new Error("later")),
           "fail:corrupt": () => {
             throw Object.assign(new Error("database disk image is malformed"), {
               errcode: 11,

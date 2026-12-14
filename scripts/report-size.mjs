@@ -4,9 +4,9 @@ import { brotliCompressSync, gzipSync } from "node:zlib";
 // The ES module of each entry is what a bundler reads; each has a gzip budget. The files ship
 // unminified with their comments (the consumer's bundler minifies), so the budgets sit a little
 // above the measured size: enough to catch another entry bundled in by a relative import (the
-// pure entry alone is about 24 kB) or a peer copied into the build.
+// pure entry alone is about 25 kB) or a peer copied into the build.
 const BUDGETS = {
-  "build/index.mjs": 25_000,
+  "build/index.mjs": 26_000,
   "build/node.mjs": 24_500,
   "build/sqlite.mjs": 35_500,
   "build/sheet.mjs": 20_500,

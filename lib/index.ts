@@ -1,9 +1,13 @@
 // The pure entry: loads anywhere (main, the data process, a preload, a page). The list below IS
 // the entry's public contract; this file holds no logic.
+import { internalFailure } from "./shared/bridge/internal-failure";
+import type { InternalFailureReason } from "./shared/bridge/internal-failure";
 import {
   createLocalClient,
   createServiceClient,
   createServiceDispatcher,
+  createSyncServiceDispatcher,
+  isThenable,
 } from "./shared/bridge/service-bridge";
 import type {
   ErrorReviver,
@@ -14,6 +18,7 @@ import type {
   ServiceDispatcherOptions,
   ServiceInvoke,
   ServiceReply,
+  SyncServiceDispatcher,
 } from "./shared/bridge/service-bridge";
 import {
   BackupError,
@@ -196,6 +201,7 @@ export {
   createLocalClient,
   createServiceClient,
   createServiceDispatcher,
+  createSyncServiceDispatcher,
   createTableRegistry,
   createUtcClock,
   DATA_TABLES,
@@ -208,11 +214,13 @@ export {
   ftsQuery,
   headersOf,
   idTime,
+  internalFailure,
   isCalendarDate,
   isId,
   isInstant,
   isServiceError,
   isServiceFailure,
+  isThenable,
   matchScore,
   mergeRows,
   missingRequired,
@@ -280,6 +288,7 @@ export type {
   ImportSkip,
   ImportSnapshotStore,
   ImportUndoEntry,
+  InternalFailureReason,
   JsonValue,
   LedgerComparison,
   MergeConflict,
@@ -304,6 +313,7 @@ export type {
   Sheet,
   SheetErrorCode,
   SheetInfo,
+  SyncServiceDispatcher,
   TableBehaviour,
   TableClass,
   TableDefinition,

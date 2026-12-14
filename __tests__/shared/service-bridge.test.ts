@@ -5,7 +5,9 @@ import {
   createLocalClient,
   createServiceClient,
   createServiceDispatcher,
+  createSyncServiceDispatcher,
   DATA_TEXTS,
+  isThenable,
   DataError,
   ServiceError,
 } from "../../lib/index";
@@ -188,6 +190,89 @@ describe("createServiceDispatcher", () => {
     ).toThrow(
       "createServiceDispatcher: writes names save, which is not in methods"
     );
+  });
+});
+
+describe("createSyncServiceDispatcher", () => {
+  test("answers a value at once, never a promise, and every reply survives structured clone", () => {
+    const dispatch = createSyncServiceDispatcher<Cari>({
+      methods: METHODS,
+      service: cari(),
+      writes: ["save"],
+      readOnly: () => true,
+      isRefusal: (error) => error instanceof RangeError,
+    });
+    const replies = [
+      dispatch("find", ["C1"]),
+      dispatch("locked", []),
+      dispatch("odd", []),
+      dispatch("save", ["x"]),
+      dispatch("version", []),
+      dispatch("find", "C1"),
+    ];
+    for (const reply of replies) {
+      expect(isThenable(reply)).toBe(false);
+      expect(structuredClone(reply)).toEqual(reply);
+    }
+    expect(replies[0]).toEqual({ ok: true, value: { code: "C1" } });
+    expect(failureOf(replies[1] as ServiceReply)).toMatchObject({
+      name: "CariError",
+      code: "LOCKED",
+    });
+    expect(replies.slice(2).map((reply) => failureOf(reply).code)).toEqual([
+      "INVALID_INPUT",
+      "READ_ONLY",
+      "UNKNOWN_METHOD",
+      "INVALID_INPUT",
+    ]);
+    // A bug is thrown for the host, as by the async dispatcher.
+    expect(() => dispatch("broken", [])).toThrow("a bug");
+  });
+
+  test("a method that answers a promise is a bug: TypeError, its rejection kept quiet", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    const dispatch = createSyncServiceDispatcher<{
+      later: () => Promise<number>;
+    }>({
+      methods: ["later"],
+      service: { later: () => Promise.reject(new Error("x")) },
+    });
+    expect(() => dispatch("later", [])).toThrow(
+      "createSyncServiceDispatcher: later answered a promise"
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    process.off("unhandledRejection", unhandled);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
+  test("checks its options as the async dispatcher does, and passes the context", () => {
+    expect(() =>
+      createSyncServiceDispatcher<Cari>({ methods: [], service: cari() })
+    ).toThrow("createSyncServiceDispatcher: methods must be a non-empty list");
+    expect(() =>
+      createSyncServiceDispatcher<Cari, "find">({
+        methods: ["find"],
+        service: cari(),
+        writes: ["save" as never],
+      })
+    ).toThrow("writes names save, which is not in methods");
+    const dispatch = createSyncServiceDispatcher<
+      { who: () => string },
+      "who",
+      string
+    >({ methods: ["who"], service: (actor) => ({ who: () => actor }) });
+    expect(dispatch("who", [], "u1")).toEqual({ ok: true, value: "u1" });
+  });
+});
+
+describe("isThenable", () => {
+  test("is true for a promise and anything with a then method", () => {
+    expect(isThenable(Promise.resolve(1))).toBe(true);
+    expect(isThenable({ then: () => undefined })).toBe(true);
+    expect(isThenable(Object.assign(() => 1, { then: () => 1 }))).toBe(true);
+    for (const value of [null, undefined, 1, "x", { then: 1 }, () => 1])
+      expect(isThenable(value)).toBe(false);
   });
 });
 
