@@ -86,7 +86,8 @@ export const updateCompany = (
 };
 
 /** The image types a logo may be, as its bytes show them. */
-export type CompanyLogoMime = "image/png" | "image/jpeg" | "image/webp";
+export type CompanyLogoMime =
+  "image/png" | "image/jpeg" | "image/webp" | "image/svg+xml";
 
 /** The company's logo as a printout embeds it (D30): the image's bytes and type. */
 export type CompanyLogo = { bytes: Uint8Array; mime: CompanyLogoMime };
@@ -97,7 +98,20 @@ export const COMPANY_LOGO_MAX_BYTES = 1_048_576;
 const startsWith = (bytes: Uint8Array, at: number, ascii: string): boolean =>
   [...ascii].every((char, index) => bytes[at + index] === char.charCodeAt(0));
 
-/** An image's type by its first bytes (PNG, JPEG, WebP), or null for anything else. */
+// 2.4 (the owner, 16 Dec 2026): an SVG logo is kept too, as drawing only. Its root is `<svg>`
+// after an optional BOM, XML prolog, comments and doctype; anything that could run or reach out
+// (a script, an event attribute, a `javascript:` or remote reference, a foreign object) refuses it.
+const SVG_PROLOG =
+  /^\uFEFF?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*|<!DOCTYPE[^>]*>\s*)*<svg[\s>]/iu;
+const SVG_UNSAFE =
+  /<script|<foreignObject|\son[a-z]+\s*=|javascript:|(?:xlink:)?href\s*=\s*["']\s*(?!#|data:image\/)/iu;
+
+const isSafeSvg = (bytes: Uint8Array): boolean => {
+  const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  return SVG_PROLOG.test(text) && !SVG_UNSAFE.test(text);
+};
+
+/** An image's type by its bytes (PNG, JPEG, WebP, a drawing-only SVG), or null for anything else. */
 const logoMimeOf = (bytes: Uint8Array): CompanyLogoMime | null =>
   startsWith(bytes, 0, "\x89PNG\r\n\x1a\n")
     ? "image/png"
@@ -105,7 +119,9 @@ const logoMimeOf = (bytes: Uint8Array): CompanyLogoMime | null =>
       ? "image/jpeg"
       : startsWith(bytes, 0, "RIFF") && startsWith(bytes, 8, "WEBP")
         ? "image/webp"
-        : null;
+        : isSafeSvg(bytes)
+          ? "image/svg+xml"
+          : null;
 
 /**
  * The company's logo (`data_company_logo`), read in the data process so a printout embeds it
@@ -123,7 +139,8 @@ export const readCompanyLogo = (context: DataContext): CompanyLogo | null => {
 
 /**
  * Sets the company's logo from the image's bytes (its type read from them), or removes it
- * (`null`). Anything but a PNG, JPEG or WebP image is refused as `INVALID` (`logoNotImage`),
+ * (`null`). Anything but a PNG, JPEG or WebP image or a drawing-only SVG (2.4) is refused as
+ * `INVALID` (`logoNotImage`),
  * more than `COMPANY_LOGO_MAX_BYTES` as `INVALID` (`logoTooLarge`); a file with no company yet
  * throws `TypeError`. Keep the attachment's id in `logo_document_id` as before; this is the
  * copy a printout reads.

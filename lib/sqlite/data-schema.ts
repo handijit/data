@@ -151,8 +151,23 @@ CREATE TABLE data_company_logo (
 );
 `;
 
+// 2.4.0 (the owner, 16 Dec 2026): an SVG logo too. SQLite cannot change a CHECK in place: the
+// table is made anew with the wider check and its row carried over.
+const V6 = `
+CREATE TABLE data_company_logo_v6 (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  mime TEXT NOT NULL CHECK (mime IN ('image/png', 'image/jpeg', 'image/webp', 'image/svg+xml')),
+  bytes BLOB NOT NULL,
+  updated_at TEXT NOT NULL
+);
+INSERT INTO data_company_logo_v6 (id, mime, bytes, updated_at)
+  SELECT id, mime, bytes, updated_at FROM data_company_logo;
+DROP TABLE data_company_logo;
+ALTER TABLE data_company_logo_v6 RENAME TO data_company_logo;
+`;
+
 /** The steps of `@handijitcom/data`'s own tables (`DATA_TABLES`), for `migrateModule`. */
-export const DATA_SCHEMA_STEPS: readonly string[] = [V1, V2, V3, V4, V5];
+export const DATA_SCHEMA_STEPS: readonly string[] = [V1, V2, V3, V4, V5, V6];
 
 /**
  * Makes or brings up `@handijitcom/data`'s own tables (`data_company`, `data_node`,

@@ -95,8 +95,8 @@ describe("migrateDataTables", () => {
       to: DATA_SCHEMA_STEPS.length,
     });
     for (const name of DATA_TABLE_NAMES) expect(hasTable(db, name)).toBe(true);
-    expect(moduleSchemaVersion(db, "data")).toBe(5);
-    expect(migrateDataTables(db)).toEqual({ from: 5, to: 5 });
+    expect(moduleSchemaVersion(db, "data")).toBe(6);
+    expect(migrateDataTables(db)).toEqual({ from: 6, to: 6 });
     const profile = (
       db.prepare("PRAGMA table_info(data_import_profile)").all() as {
         name: string;
@@ -111,8 +111,27 @@ describe("migrateDataTables", () => {
     db.exec(
       "CREATE TABLE data_schema (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); INSERT INTO data_schema VALUES (1, 1)"
     );
-    expect(migrateDataTables(db)).toEqual({ from: 1, to: 5 });
+    expect(migrateDataTables(db)).toEqual({ from: 1, to: 6 });
     expect(hasTable(db, "data_legacy_origin")).toBe(true);
+  });
+
+  // 2.4.0: the logo table takes an SVG; a logo kept before stays.
+  test("should keep a 2.2 file's logo when its table is made anew for SVG", () => {
+    const db = new DatabaseSync(":memory:");
+    for (const step of DATA_SCHEMA_STEPS.slice(0, 5)) db.exec(step);
+    db.exec(
+      "CREATE TABLE data_schema (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); INSERT INTO data_schema VALUES (1, 5)"
+    );
+    db.prepare(
+      "INSERT INTO data_company_logo (id, mime, bytes, updated_at) VALUES (1, 'image/png', ?, 'x')"
+    ).run(Uint8Array.from([1, 2, 3]));
+    expect(migrateDataTables(db)).toEqual({ from: 5, to: 6 });
+    expect(
+      db
+        .prepare("SELECT mime, length(bytes) AS size FROM data_company_logo")
+        .get()
+    ).toEqual({ mime: "image/png", size: 3 });
+    db.prepare("UPDATE data_company_logo SET mime = 'image/svg+xml'").run();
   });
 
   test("should run in the host's transaction helper when given one", () => {

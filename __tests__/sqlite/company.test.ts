@@ -117,11 +117,32 @@ describe("company records", () => {
       expect(writeCompanyLogo(context, null)).toBeNull();
     });
 
+    // 2.4 (the owner, 16 Dec 2026): an SVG logo, drawing only.
+    test("should keep a drawing-only SVG, with its prolog, comments and own references", () => {
+      const { context } = openShop();
+      initCompany(context, { id: newId(), name: "Merkez" });
+      for (const svg of [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>',
+        '\uFEFF<?xml version="1.0"?>\n<!-- logo --><!DOCTYPE svg><svg><use href="#a"/></svg>',
+        '<svg><image href="data:image/png;base64,AAAA"/></svg>',
+      ]) {
+        const bytes = new TextEncoder().encode(svg);
+        expect(writeCompanyLogo(context, bytes)?.mime).toBe("image/svg+xml");
+        expect(readCompanyLogo(context)?.mime).toBe("image/svg+xml");
+      }
+    });
+
     test("should refuse what is not a PNG, JPEG or WebP image, or too large", () => {
       const { context } = openShop();
       initCompany(context, { id: newId(), name: "Merkez" });
       for (const bytes of [
-        new TextEncoder().encode("<svg></svg>"),
+        new TextEncoder().encode("<svg><script>alert(1)</script></svg>"),
+        new TextEncoder().encode('<svg onload="x()"></svg>'),
+        new TextEncoder().encode(
+          '<svg><image href="https://x.test/a.png"/></svg>'
+        ),
+        new TextEncoder().encode("<svg><foreignObject/></svg>"),
+        new TextEncoder().encode("<html><svg></svg></html>"),
         new TextEncoder().encode("RIFF\0\0\0\0WAVEfmt "),
         Uint8Array.from([0xff, 0xd8, 0x00]),
         new Uint8Array(0),

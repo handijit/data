@@ -6,6 +6,17 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-16
+
+### Added
+
+- **An SVG logo** (the owner, 16 Dec 2026: Ayarlar › Firma takes PNG, JPG or SVG).
+  `writeCompanyLogo` keeps an SVG (`image/svg+xml`) whose root is `<svg>` after an optional BOM,
+  XML prolog, comments and doctype, and which only draws: a script, an event attribute, a
+  `javascript:` or remote reference, or a foreign object refuses it (`logoNotImage`, whose text
+  now names SVG). The data schema's sixth step makes `data_company_logo` anew with the wider
+  check and carries a kept logo over.
+
 ## [2.3.0] - 2026-12-14
 
 ### Added
