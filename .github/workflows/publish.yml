@@ -98,9 +98,13 @@ jobs:
         if: steps.check.outputs.mode == 'publish'
         run: npm run verify
 
+      # Verify above is the single gate; --ignore-scripts keeps prepublishOnly from running it again on
+      # the same content (AGENT_GUIDE section 4). The guard fails if a pack script would be skipped.
       - name: Publish
         if: steps.check.outputs.mode == 'publish'
-        run: npm publish --access public --provenance
+        run: |
+          node -e 'const s = require("./package.json").scripts || {}; const x = ["prepack", "prepare", "postpack"].filter((k) => s[k]); if (x.length) { console.error("--ignore-scripts would skip: " + x.join(", ")); process.exit(1); }'
+          npm publish --access public --provenance --ignore-scripts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_ACCESS_TOKEN }}
 
