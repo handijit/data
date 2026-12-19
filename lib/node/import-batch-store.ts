@@ -118,7 +118,7 @@ const MARK = "";
 
 /**
  * The row keys of committed batches by source, in the table `importSnapshotTableSql` made
- * (bookkeeping engine `imports.apply` in `snapshot` mode, K43): the latest batch of the same
+ * (bookkeeping engine `imports.apply` in `snapshot` mode): the latest batch of the same
  * source that is not undone is the one a new list is compared with, so a row that was in it
  * and is not in the new list is closed by its owner's hook. Give it to `createImportPipeline`
  * as `snapshot.store` and the commit records each batch's keys in its own transaction; call

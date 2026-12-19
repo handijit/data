@@ -87,7 +87,7 @@ type ImportBatchStore<
 };
 /**
  * The row keys each committed batch read under its source (`createImportSnapshotStore` in
- * /node): what a snapshot import compares with the batch before it (bookkeeping engine K43,
+ * /node): what a snapshot import compares with the batch before it (bookkeeping engine,
  * "anlık görüntü eşitleme kipi"). A source key names one recurring list (the open items of
  * one counterparty file, one bank account's statement); a row key names one row in it.
  */

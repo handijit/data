@@ -39,7 +39,7 @@ type ImportPipelineOptions<
   /** Where batches are kept (`createImportBatchStore` from "@handijitcom/data/node"). */
   batches: ImportBatchStore<Undo>;
   /**
-   * A snapshot import (bookkeeping engine K43): `keysOf` names the request's source and the
+   * A snapshot import (bookkeeping engine): `keysOf` names the request's source and the
    * row keys the file holds, or null for an import that is not a snapshot; the commit records
    * them under the new batch in its own transaction, before `onCommit`. `process` compares
    * with `store.missing(sourceKey, keys)` (the batch before) and closes what is missing with

@@ -141,7 +141,7 @@ const V4 = `
 ALTER TABLE data_import_profile ADD COLUMN watched_folder TEXT;
 `;
 
-// 2.2.0: the company's logo as a printout embeds it (D30): one row, the image's bytes and type.
+// 2.2.0: the company's logo as a printout embeds it: one row, the image's bytes and type.
 const V5 = `
 CREATE TABLE data_company_logo (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -151,7 +151,7 @@ CREATE TABLE data_company_logo (
 );
 `;
 
-// 2.4.0 (the owner, 16 Dec 2026): an SVG logo too. SQLite cannot change a CHECK in place: the
+// 2.4.0: an SVG logo too. SQLite cannot change a CHECK in place: the
 // table is made anew with the wider check and its row carried over.
 const V6 = `
 CREATE TABLE data_company_logo_v6 (

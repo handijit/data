@@ -89,7 +89,7 @@ export const updateCompany = (
 export type CompanyLogoMime =
   "image/png" | "image/jpeg" | "image/webp" | "image/svg+xml";
 
-/** The company's logo as a printout embeds it (D30): the image's bytes and type. */
+/** The company's logo as a printout embeds it: the image's bytes and type. */
 export type CompanyLogo = { bytes: Uint8Array; mime: CompanyLogoMime };
 
 /** The largest logo kept: 1 MB. */
@@ -98,7 +98,7 @@ export const COMPANY_LOGO_MAX_BYTES = 1_048_576;
 const startsWith = (bytes: Uint8Array, at: number, ascii: string): boolean =>
   [...ascii].every((char, index) => bytes[at + index] === char.charCodeAt(0));
 
-// 2.4 (the owner, 16 Dec 2026): an SVG logo is kept too, as drawing only. Its root is `<svg>`
+// 2.4: an SVG logo is kept too, as drawing only. Its root is `<svg>`
 // after an optional BOM, XML prolog, comments and doctype; anything that could run or reach out
 // (a script, an event attribute, a `javascript:` or remote reference, a foreign object) refuses it.
 const SVG_PROLOG =

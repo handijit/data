@@ -117,7 +117,7 @@ describe("company records", () => {
       expect(writeCompanyLogo(context, null)).toBeNull();
     });
 
-    // 2.4 (the owner, 16 Dec 2026): an SVG logo, drawing only.
+    // 2.4: an SVG logo, drawing only.
     test("should keep a drawing-only SVG, with its prolog, comments and own references", () => {
       const { context } = openShop();
       initCompany(context, { id: newId(), name: "Merkez" });

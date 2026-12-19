@@ -945,7 +945,7 @@ code, fields and details are kept on a `ServiceError`.
 
 ## Migrating from @handijitcom/data 1.0
 
-2.0.0 removes field encryption and the backup password (owner's decision, 2026-12-12): a Han
+2.0.0 removes field encryption and the backup password (ORTAK §9): a Han
 Dijit desktop program's data lives on the customer's computer and in its backups, and every
 value, a TC kimlik no included, is a plain column like any other. Backups are always plain zip
 files. Nothing else changed.
