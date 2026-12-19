@@ -6,6 +6,14 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-19
+
+### Changed
+
+- Doc comments and the `data_sample` table description name the license (D43), not a trial or a
+  subscription: a read-only program is one whose license is revoked, expired or released;
+  `notSampleSql` is a plain helper for a count that skips sample rows.
+
 ## [2.4.0] - 2026-12-16
 
 ### Added

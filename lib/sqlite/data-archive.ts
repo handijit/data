@@ -248,7 +248,7 @@ const typed = (
  * ledger, document, content and package table, business-history ledgers included. Values are
  * raw: whole numbers as they are stored (no decimal point, `,` between fields), text quoted,
  * NULL empty, bytes base64. Derived, auxiliary and reference tables and local columns stay out.
- * Never limited by the subscription (data contract §11.9): an export is not a write.
+ * Works on a read-only license too (data contract §11.9): an export is not a write.
  */
 export const exportDataArchive = (
   context: DataContext,

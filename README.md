@@ -623,7 +623,7 @@ const dispatch = createServiceDispatcher<
   methods: CARI_METHODS,
   service: (actorId) => cariFor(actorId),
   writes: ["saveContact"],
-  readOnly: () => subscription.readOnly, // READ_ONLY without calling the service
+  readOnly: () => !license.isWritable(), // READ_ONLY without calling the service
 });
 serveServiceOverIpc({
   ipcMain,

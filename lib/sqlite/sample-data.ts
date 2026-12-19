@@ -10,7 +10,7 @@ export type SampleSeeder = (context: DataContext) => void;
 
 /**
  * Fills the file with sample data (data contract §9.5): runs every seeder in order, in one
- * transaction, with a context whose stores mark each insert in `data_sample`. Trial counters
+ * transaction, with a context whose stores mark each insert in `data_sample`. A count may
  * skip marked rows (`notSampleSql`); `removeSampleData` takes them out again. The hook packages
  * register their seeders with (the engine collects them).
  */
@@ -65,7 +65,7 @@ export const countSamples = (db: SqlConnection): Record<string, number> =>
   );
 
 /**
- * A condition that leaves sample rows out of a count (the engine's trial counter):
+ * A condition that leaves sample rows out of a count:
  * `SELECT COUNT(*) FROM party_contact c WHERE c.deleted_at IS NULL AND
  * ${notSampleSql("party_contact", "c.id")}`.
  */

@@ -73,7 +73,7 @@ export type ServiceDispatcherOptions<
   service: Api | ((context: Context) => Api);
   /** The methods that write: refused with `READ_ONLY` while `readOnly()` is true. */
   writes?: readonly Methods[];
-  /** Whether writing is off now (a trial or a subscription that ended). */
+  /** Whether writing is off now (a license that is revoked, expired or released). */
   readOnly?: () => boolean;
   /**
    * Other errors that are refusals rather than bugs (by default only `ServiceError`s are);

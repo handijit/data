@@ -129,7 +129,7 @@ export const DATA_TABLES = /* @__PURE__ */ Object.freeze({
     },
     key: ["table_name", "row_id"],
     description:
-      "The sample records, which trial counters skip and one command removes.",
+      "The sample records, which counts may skip and one command removes.",
   }),
   sequence: /* @__PURE__ */ defineTable({
     name: "data_sequence",
