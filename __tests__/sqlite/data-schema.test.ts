@@ -95,8 +95,8 @@ describe("migrateDataTables", () => {
       to: DATA_SCHEMA_STEPS.length,
     });
     for (const name of DATA_TABLE_NAMES) expect(hasTable(db, name)).toBe(true);
-    expect(moduleSchemaVersion(db, "data")).toBe(6);
-    expect(migrateDataTables(db)).toEqual({ from: 6, to: 6 });
+    expect(moduleSchemaVersion(db, "data")).toBe(7);
+    expect(migrateDataTables(db)).toEqual({ from: 7, to: 7 });
     const profile = (
       db.prepare("PRAGMA table_info(data_import_profile)").all() as {
         name: string;
@@ -111,7 +111,7 @@ describe("migrateDataTables", () => {
     db.exec(
       "CREATE TABLE data_schema (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); INSERT INTO data_schema VALUES (1, 1)"
     );
-    expect(migrateDataTables(db)).toEqual({ from: 1, to: 6 });
+    expect(migrateDataTables(db)).toEqual({ from: 1, to: 7 });
     expect(hasTable(db, "data_legacy_origin")).toBe(true);
   });
 
@@ -125,13 +125,40 @@ describe("migrateDataTables", () => {
     db.prepare(
       "INSERT INTO data_company_logo (id, mime, bytes, updated_at) VALUES (1, 'image/png', ?, 'x')"
     ).run(Uint8Array.from([1, 2, 3]));
-    expect(migrateDataTables(db)).toEqual({ from: 5, to: 6 });
+    expect(migrateDataTables(db)).toEqual({ from: 5, to: 7 });
     expect(
       db
         .prepare("SELECT mime, length(bytes) AS size FROM data_company_logo")
         .get()
     ).toEqual({ mime: "image/png", size: 3 });
     db.prepare("UPDATE data_company_logo SET mime = 'image/svg+xml'").run();
+  });
+
+  // 2.5.0: the company's district, province, postal code and owner's names; its row stays.
+  test("should give a 2.4 file's company the e-invoice address and owner columns", () => {
+    const db = new DatabaseSync(":memory:");
+    for (const step of DATA_SCHEMA_STEPS.slice(0, 6)) db.exec(step);
+    db.exec(
+      "CREATE TABLE data_schema (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); INSERT INTO data_schema VALUES (1, 6)"
+    );
+    db.prepare(
+      "INSERT INTO data_company (id, version, created_at, updated_at, name) VALUES ('01900000-0000-7000-8000-000000000001', 1, 'x', 'x', 'Usta Oto')"
+    ).run();
+    expect(migrateDataTables(db)).toEqual({ from: 6, to: 7 });
+    expect(
+      db
+        .prepare(
+          "SELECT name, district, city, postal_code, first_name, last_name FROM data_company"
+        )
+        .get()
+    ).toEqual({
+      name: "Usta Oto",
+      district: null,
+      city: null,
+      postal_code: null,
+      first_name: null,
+      last_name: null,
+    });
   });
 
   test("should run in the host's transaction helper when given one", () => {

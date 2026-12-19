@@ -16,6 +16,15 @@ export type CompanyRow = {
   tax_office: string | null;
   tax_number: string | null;
   address: string | null;
+  /** İlçe. */
+  district: string | null;
+  /** İl. */
+  city: string | null;
+  postal_code: string | null;
+  /** The owner's first name, for a sole proprietorship identified by the owner's TCKN. */
+  first_name: string | null;
+  /** The owner's last name, for a sole proprietorship identified by the owner's TCKN. */
+  last_name: string | null;
   phone: string | null;
   email: string | null;
   logo_document_id: string | null;
@@ -32,6 +41,11 @@ export type CompanyInput = Partial<
     | "tax_office"
     | "tax_number"
     | "address"
+    | "district"
+    | "city"
+    | "postal_code"
+    | "first_name"
+    | "last_name"
     | "phone"
     | "email"
     | "logo_document_id"

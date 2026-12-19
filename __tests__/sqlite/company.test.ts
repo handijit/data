@@ -72,6 +72,23 @@ describe("company records", () => {
     expect(codeOf(() => updateCompany(context, 2, { name: "X" }))).toBe(
       "VERSION_CONFLICT"
     );
+    // The address's parts and a sole proprietor's names, as an e-invoice names them.
+    expect(
+      updateCompany(context, 3, {
+        district: "Kadıköy",
+        city: "İstanbul",
+        postal_code: "34710",
+        first_name: "Can",
+        last_name: "Demir",
+      })
+    ).toMatchObject({
+      version: 4,
+      district: "Kadıköy",
+      city: "İstanbul",
+      postal_code: "34710",
+      first_name: "Can",
+      last_name: "Demir",
+    });
   });
 
   test("should refuse to change a file without a company", () => {

@@ -6,6 +6,16 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-20
+
+### Added
+
+- `data_company` keeps the address's district (`district`), province (`city`) and postal code
+  (`postal_code`) and, for a sole proprietorship identified by its owner's TCKN, the owner's
+  `first_name` and `last_name`: the parts GİB's UBL-TR e-invoice requires of its issuer. Schema
+  step 7 adds the columns (empty on an existing company); `CompanyRow` and `CompanyInput` carry
+  them.
+
 ## [2.4.1] - 2026-12-19
 
 ### Changed

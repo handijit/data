@@ -166,8 +166,27 @@ DROP TABLE data_company_logo;
 ALTER TABLE data_company_logo_v6 RENAME TO data_company_logo;
 `;
 
+// 2.5.0: the company's address in the parts an e-invoice names (district and province, postal
+// code) and, for a sole proprietorship identified by its owner's TCKN, the owner's first and last
+// name (GİB's UBL-TR schema requires both).
+const V7 = `
+ALTER TABLE data_company ADD COLUMN district TEXT;
+ALTER TABLE data_company ADD COLUMN city TEXT;
+ALTER TABLE data_company ADD COLUMN postal_code TEXT;
+ALTER TABLE data_company ADD COLUMN first_name TEXT;
+ALTER TABLE data_company ADD COLUMN last_name TEXT;
+`;
+
 /** The steps of `@handijitcom/data`'s own tables (`DATA_TABLES`), for `migrateModule`. */
-export const DATA_SCHEMA_STEPS: readonly string[] = [V1, V2, V3, V4, V5, V6];
+export const DATA_SCHEMA_STEPS: readonly string[] = [
+  V1,
+  V2,
+  V3,
+  V4,
+  V5,
+  V6,
+  V7,
+];
 
 /**
  * Makes or brings up `@handijitcom/data`'s own tables (`data_company`, `data_node`,
