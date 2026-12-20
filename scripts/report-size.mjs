@@ -8,8 +8,9 @@ import { brotliCompressSync, gzipSync } from "node:zlib";
 const BUDGETS = {
   "build/index.mjs": 26_000,
   "build/node.mjs": 24_500,
-  // 2.4: the SVG logo check and the logo table's sixth step (35.94 kB measured).
-  "build/sqlite.mjs": 36_500,
+  // 2.6: the journal's relink and the sample series' rule on top of 2.4's SVG logo check and
+  // the logo table's sixth step (38.23 kB measured).
+  "build/sqlite.mjs": 38_750,
   "build/sheet.mjs": 20_500,
   "build/electron.mjs": 3_500,
 };
