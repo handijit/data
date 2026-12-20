@@ -144,6 +144,7 @@ const SQLITE_EXPORTS = [
   "importLegacyJournal",
   "initCompany",
   "isSample",
+  "isSampleable",
   "legacyCompanyId",
   "legacyId",
   "legacyIdOf",

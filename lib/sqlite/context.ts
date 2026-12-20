@@ -5,6 +5,7 @@ import type { SqlConnection, Transaction } from "./connection";
 import { savepointTransaction } from "./connection";
 import type { Journal } from "./journal";
 import { createJournal } from "./journal";
+import { relinkSampleRemoval } from "./journal-relink";
 import { ensureNode } from "./node-record";
 
 /** What a write is about to do; a hook may refuse it by throwing (a closed period, §9.4). */
@@ -50,8 +51,9 @@ export type DataContext = {
 
 /**
  * The data context of one open file, for the data process: reads (or makes) the file's node,
- * seeds the clock from the journal's last instant so time never goes back in the file, and
- * builds the journal. `migrateDataTables` must have run.
+ * seeds the clock from the journal's last instant so time never goes back in the file, relinks a
+ * chain an earlier sample removal broke (`relinkSampleRemoval`) and builds the journal.
+ * `migrateDataTables` must have run.
  */
 export const createDataContext = (
   db: SqlConnection,
@@ -66,6 +68,12 @@ export const createDataContext = (
     after: lastAt?.at ?? null,
   });
   const node = transaction(() => ensureNode(db, now));
+  // A chain an earlier sample removal broke is relinked once, the relink recorded.
+  relinkSampleRemoval(
+    db,
+    () => createJournal(db, { now, nodeId: node.nodeId, actor: () => null }),
+    transaction
+  );
   const actor = options.actor ?? (() => null);
   const make = (sample: boolean): DataContext => {
     const context: DataContext = {

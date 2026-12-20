@@ -6,6 +6,31 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-20
+
+### Added
+
+- `isSampleable(table)`: whether rows of a table can be sample data. Data's own bookkeeping
+  (`data_journal`, `data_sample`, `data_schema`, `data_node`, `data_legacy_map`,
+  `data_legacy_origin`, `data_company_logo`) cannot.
+
+### Fixed
+
+- Removing the sample data left the journal's chain broken when the sample's journal entries had
+  been marked as sample rows (the service engine marks every new row of a one-key table): the
+  removal deleted them. `markSample` no longer marks data's bookkeeping, `countSamples` leaves an
+  older version's such marks out, and `removeSampleData` drops them and keeps the entries.
+- A chain an earlier removal broke is relinked once when the file opens (`createDataContext`):
+  only when every gap is entries a `purge` of `data_journal` names and every entry left still
+  hashes to itself; a `data.journal_relinked` event records the first relinked seq, the entries
+  removed and the chain's last hash before. Any other break stays for `verify` to report.
+- A number series the sample started started again at 1 with the removal even when a real record
+  had drawn a number from it since, so that number was given again (a later save hit the unique
+  code). `markSample` keeps a marked series' value in the journal (`data.sample_series`); the
+  removal starts the series again only when no number was drawn after, and lets it count on
+  otherwise. A series marked by an older version starts again only when nothing but the sample
+  was inserted after its mark.
+
 ## [2.5.0] - 2026-12-20
 
 ### Added

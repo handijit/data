@@ -132,6 +132,7 @@ import {
   seedSampleData,
 } from "./sqlite/sample-data";
 import type { SampleSeeder } from "./sqlite/sample-data";
+import { isSampleable } from "./sqlite/sample-marks";
 import { createSequences } from "./sqlite/sequences";
 import type {
   SequenceFormat,
@@ -177,6 +178,7 @@ export {
   importLegacyJournal,
   initCompany,
   isSample,
+  isSampleable,
   legacyCompanyId,
   legacyId,
   legacyIdOf,
