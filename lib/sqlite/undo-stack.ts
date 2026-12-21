@@ -37,7 +37,8 @@ export type UndoStack = {
   /**
    * Runs `work` in one transaction and keeps what it wrote as one step. `work` must finish
    * synchronously (the data process writes in order); a step that wrote nothing is not kept.
-   * A `track` inside another one belongs to the outer step.
+   * A `track` inside another one belongs to the outer step. A step whose outer transaction is
+   * undone leaves the stack with its writes.
    */
   track: <T>(label: string, work: () => T) => T;
   /**
@@ -56,6 +57,19 @@ export type UndoStack = {
   /** Every step kept, oldest first. */
   steps: () => readonly UndoStep[];
   clear: () => void;
+};
+
+/** A row's state after the stack's last write to it (see `marks`). */
+type Mark = { version: number; seq: number } | "changed";
+
+/** What the stack knows of a step. */
+type StepFacts = {
+  /** The hash of its last journal entry: gone or another's once its transaction is undone. */
+  readonly hash: string | undefined;
+  /** The rows someone else wrote between the stack's previous write and the step. */
+  readonly changed: readonly string[];
+  /** The marks its writes replaced (undefined: none), put back when it leaves with them. */
+  readonly replaced: ReadonlyMap<string, Mark | undefined>;
 };
 
 /**
@@ -126,9 +140,9 @@ export const createUndoStack = (
    * "changed": someone else wrote it between two of the stack's steps, so a step older than the
    * newest one taken back can no longer be (data contract §9.3).
    */
-  const marks = new Map<string, { version: number; seq: number } | "changed">();
-  /** The rows someone else wrote between the stack's previous write and each step. */
-  const gaps = new Map<UndoStep, readonly string[]>();
+  const marks = new Map<string, Mark>();
+  /** What the stack knows of each step beside its label and range. */
+  const facts = new Map<UndoStep, StepFacts>();
   const keyOf = (entry: JournalEntry): string =>
     `${entry.table}\u0000${entry.rowId}`;
   let depth = 0;
@@ -153,13 +167,17 @@ export const createUndoStack = (
       .get(entry.table, entry.rowId, after, upTo) !== undefined;
   /**
    * Keeps the marks of the rows written in (`from`, `to`]; answers the rows someone else had
-   * written since the stack's previous write to them.
+   * written since the stack's previous write to them, and the marks these replace.
    */
-  const remember = (from: number, to: number): string[] => {
+  const remember = (
+    from: number,
+    to: number
+  ): Pick<StepFacts, "changed" | "replaced"> => {
     const latest = new Map<string, JournalEntry>();
     for (const entry of entriesOf(from, to))
       if (entry.op !== "event") latest.set(keyOf(entry), entry);
     const changed: string[] = [];
+    const replaced = new Map<string, Mark | undefined>();
     for (const [key, entry] of latest) {
       const mark = marks.get(key);
       if (
@@ -167,14 +185,38 @@ export const createUndoStack = (
         (mark === "changed" || writtenBetween(entry, mark.seq, from))
       )
         changed.push(key);
+      replaced.set(key, mark);
       marks.set(key, { version: entry.version as number, seq: entry.seq });
     }
-    return changed;
+    return { changed, replaced };
+  };
+  const hashAt = (seq: number): string | undefined =>
+    (
+      context.db
+        .prepare("SELECT hash FROM data_journal WHERE seq = ?")
+        .get(seq) as { hash: string } | undefined
+    )?.hash;
+  /**
+   * Drops the newest steps whose outer transaction was undone after them: their writes are gone
+   * and later ones may hold their journal numbers, so an undo would take back someone else's.
+   */
+  const dropUndone = (): void => {
+    for (;;) {
+      const step = stack.at(-1);
+      if (step === undefined) return;
+      const { hash, replaced } = facts.get(step) as StepFacts;
+      if (hashAt(step.to) === hash) return;
+      for (const [key, mark] of replaced)
+        if (mark === undefined) marks.delete(key);
+        else marks.set(key, mark);
+      facts.delete(step);
+      stack.pop();
+    }
   };
   const forget = (): void => {
     stack.length = 0;
     marks.clear();
-    gaps.clear();
+    facts.clear();
   };
 
   const refuse = (): never => {
@@ -258,6 +300,7 @@ export const createUndoStack = (
       if (typeof label !== "string" || label.trim() === "")
         throw new TypeError("UndoStack.track: name the action");
       if (depth > 0) return work();
+      dropUndone();
       const from = context.journal.lastSeq();
       depth += 1;
       let result: ReturnType<typeof work>;
@@ -276,13 +319,14 @@ export const createUndoStack = (
       const to = context.journal.lastSeq();
       if (to > from) {
         const step: UndoStep = { label, from, to };
-        gaps.set(step, remember(from, to));
+        facts.set(step, { hash: hashAt(to), ...remember(from, to) });
         stack.push(step);
-        if (stack.length > limit) gaps.delete(stack.shift() as UndoStep);
+        if (stack.length > limit) facts.delete(stack.shift() as UndoStep);
       }
       return result;
     },
     undo: () => {
+      dropUndone();
       const step = stack.at(-1);
       if (step === undefined) return null;
       const reason = `${texts.undone}: ${step.label}`;
@@ -294,7 +338,7 @@ export const createUndoStack = (
           for (const entry of entries.reverse()) reverse(entry, reason);
           remember(from, context.journal.lastSeq());
           // The row is back where someone else left it, not where an older step did.
-          for (const key of gaps.get(step) as readonly string[])
+          for (const key of (facts.get(step) as StepFacts).changed)
             marks.set(key, "changed");
         });
       } catch (error) {
@@ -302,11 +346,17 @@ export const createUndoStack = (
         forget();
         throw error;
       }
-      gaps.delete(stack.pop() as UndoStep);
+      facts.delete(stack.pop() as UndoStep);
       return step;
     },
-    peek: () => stack.at(-1) ?? null,
-    steps: () => [...stack],
+    peek: () => {
+      dropUndone();
+      return stack.at(-1) ?? null;
+    },
+    steps: () => {
+      dropUndone();
+      return [...stack];
+    },
     clear: forget,
   };
 };

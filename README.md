@@ -36,7 +36,7 @@ bridge that carries a package's errors across Electron IPC with their codes.
   and replaceable (`DATA_TEXTS`, `texts` options).
 - **A program's 1.x data moves in**: integer ids become deterministic UUIDv7s, the audit log
   becomes the journal, and a 1.x backup is upgraded while it is restored.
-- **811 tests, 100 % coverage** of statements, branches, functions and lines, unit tests only:
+- **821 tests, 100 % coverage** of statements, branches, functions and lines, unit tests only:
   real SQLite files in a temporary folder, a power cut (a WAL left behind), damaged pages, a
   full disk and a read-only folder (injected file-system errors), a restore that fails half
   way, a tampered journal, the optimistic lock and soft delete, forward-only migrations and

@@ -6,6 +6,15 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-22
+
+### Fixed
+
+- An undo step tracked inside a transaction that was undone afterwards stayed on the stack. The
+  journal numbers of its lost writes went to the next ones, so "Geri al" took back an unrelated
+  later write (an untracked one included). Such a step now leaves the stack with its writes; the
+  steps before it stay and can be taken back.
+
 ## [2.6.0] - 2026-12-20
 
 ### Added

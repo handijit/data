@@ -50,6 +50,57 @@ const codeOf = (work: () => unknown): unknown => {
   return undefined;
 };
 
+describe("a step whose outer transaction is undone", () => {
+  const refused = new Error("refused");
+
+  test("leaves the stack with its writes, so an undo never takes back what came after it", () => {
+    const { undo, contacts, context } = setup();
+    expect(() =>
+      context.transaction(() => {
+        undo.track("Örnek kart", () => contacts.insert(input));
+        throw refused;
+      })
+    ).toThrow(refused);
+    expect(undo.peek()).toBeNull();
+    // An untracked write (a payment) takes the journal numbers the undone step had.
+    const kept = contacts.insert(input);
+    expect(undo.steps()).toEqual([]);
+    expect(undo.undo()).toBeNull();
+    expect(contacts.get(kept.id)).toBeDefined();
+  });
+
+  test("keeps the steps before it and those after it, each taken back in turn", () => {
+    const { undo, contacts, context } = setup();
+    const row = undo.track("Eklendi", () => contacts.insert(input));
+    undo.track("Düzenlendi", () =>
+      contacts.update(row.id, 1, { name: "Ayşe Yılmaz" })
+    );
+    expect(() =>
+      context.transaction(() => {
+        undo.track("Kalmadı", () => {
+          contacts.update(row.id, 2, { name: "Ayşe Kaya" });
+          contacts.insert({ ...input, code: "C2", code_key: "C2" });
+        });
+        undo.track("Bu da", () =>
+          contacts.update(row.id, 3, { name: "Ayşe Demir" })
+        );
+        throw refused;
+      })
+    ).toThrow(refused);
+    undo.track("Sonra", () => contacts.update(row.id, 2, { name: "Ayşe Can" }));
+    expect(undo.steps().map((step) => step.label)).toEqual([
+      "Eklendi",
+      "Düzenlendi",
+      "Sonra",
+    ]);
+    undo.undo();
+    undo.undo();
+    expect(contacts.require(row.id).name).toBe(input.name);
+    expect(undo.undo()?.label).toBe("Eklendi");
+    expect(contacts.get(row.id)).toBeUndefined();
+  });
+});
+
 describe("createUndoStack (data contract §9.3)", () => {
   test("takes a field change back from the journal, bytes and json included, newest step first", () => {
     const { undo, contacts, db } = setup();
