@@ -91,7 +91,7 @@ export const DATA_TEXTS = {
     forbidden:
       "Bu pencere bu işlemi yapamaz. Programı kapatıp açın; sürerse destek ekibine yazın.",
     readOnly:
-      "Program salt okunur kipte: kayıtlarınızı görebilir, yedek alabilir ve dışa aktarabilirsiniz, ama yeni kayıt yazılamaz. Yazmak için aboneliğinizi başlatın ya da yenileyin.",
+      "Lisans anahtarı geçerli değil: kayıtlarınızı görebilir, yedek alabilir ve dışa aktarabilirsiniz, ama yeni kayıt yazılamaz. Yazmak için Han Dijit ile görüşün.",
   },
   /** The record store's refusals (common columns, optimistic lock, soft delete, tree). */
   store: {

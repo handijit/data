@@ -6,6 +6,13 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.6.2] - 2026-12-22
+
+### Fixed
+
+- The `READ_ONLY` refusal's text spoke of a subscription. It now says that the license key is not
+  valid, that the records stay readable, and to contact Han Dijit.
+
 ## [2.6.1] - 2026-12-22
 
 ### Fixed
