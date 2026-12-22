@@ -329,7 +329,10 @@ imports.undoBatch(result.batchId); // newest step first; a step that fails rolls
 
 A recurring file (a bank's statement, a supplier's list) is read and mapped the same way each
 time: save the wizard's choices as a format and apply it to the next file. A fixed-width file
-(an older system's export) is read by its column layout.
+(an older system's export) is read by its column layout. Cells are trimmed; a column with
+`trim: false` keeps its spaces (`{ start: 12, width: 40, name: "Cevap", trim: false }`), so a blank
+first answer of an optical form does not move the others. A line that ends early gives a shorter
+cell. The saved format carries the option.
 
 ```ts
 import {

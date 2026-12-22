@@ -6,6 +6,14 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-22
+
+### Added
+
+- `trim: false` on a column of a fixed-width layout (`FixedWidthColumn`): `parseFixedWidth`,
+  `readSpreadsheet` and a saved import format keep the cell's spaces, for text whose places have a
+  meaning (an optical form's answers). Without it cells are trimmed as before.
+
 ## [2.8.0] - 2026-12-22
 
 ### Added

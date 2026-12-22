@@ -133,6 +133,11 @@ type FixedWidthColumn = {
   start: number;
   width: number;
   name?: string;
+  /**
+   * False keeps the cell's spaces, where a place in the text has a meaning: an optical form's
+   * answers, a blank first question included. Default true.
+   */
+  trim?: boolean;
 };
 /** How a fixed-width file is cut into cells (`parseFixedWidth`, `readSpreadsheet`'s `fixedWidth`). */
 type FixedWidthLayout = {
