@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, test } from "vitest";
 
 import { isCorruption, isDiskFull, isReadOnly } from "../../lib/node";
+import { isOutOfMemory } from "../../lib/node/sqlite-errors";
 
 const sqlite = (errcode: number): Error =>
   Object.assign(new Error("sqlite"), { errcode });
@@ -38,6 +39,16 @@ describe("SQLite and file system errors", () => {
       expect(isReadOnly(system(code))).toBe(true);
     expect(isReadOnly(system("ENOENT"))).toBe(false);
     expect(isReadOnly("EACCES")).toBe(false);
+  });
+
+  test("should know memory that did not suffice", () => {
+    expect(isOutOfMemory(sqlite(7))).toBe(true);
+    expect(isOutOfMemory(system("ERR_MEMORY_ALLOCATION_FAILED"))).toBe(true);
+    expect(
+      isOutOfMemory(new RangeError("Array buffer allocation failed"))
+    ).toBe(true);
+    expect(isOutOfMemory(new RangeError("Invalid array length"))).toBe(false);
+    expect(isOutOfMemory(new Error("allocation failed"))).toBe(false);
   });
 
   test("should read the codes node:sqlite really throws", () => {

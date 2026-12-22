@@ -68,6 +68,40 @@ const fromText = (
   }
 };
 
+const DEFAULT_NAME = "data-key";
+
+const store = async (
+  vault: KeyVault,
+  name: string,
+  dataKey: DataKey,
+  isConfirmed: boolean
+): Promise<void> => {
+  const text = toText(dataKey, isConfirmed);
+  await vault.set(name, text);
+  const stored = await vault.read(name);
+  if (stored.status !== "found" || stored.value !== text)
+    throw new DataError(
+      DATA_TEXTS.encryption.keyNotStored,
+      "ENCRYPTION_KEY_NOT_STORED"
+    );
+};
+
+/**
+ * Keeps a key as this computer's, its recovery code taken as printed: the key of
+ * `renewRecoveryCode` once the new code is confirmed (until then the old one counts), or a key
+ * `unwrapDataKey` gave for a data file this computer's own key does not open.
+ */
+export const storeDataKey = ({
+  vault,
+  dataKey,
+  name = DEFAULT_NAME,
+}: {
+  vault: KeyVault;
+  dataKey: DataKey;
+  /** The secret's name in the vault. Default `data-key`. */
+  name?: string;
+}): Promise<void> => store(vault, name, dataKey, true);
+
 /**
  * Finds, makes or recovers the key of the data file at `dataFile`. A new key is made only when
  * there is no data file; a stored key is read back before anything is encrypted with it.
@@ -75,7 +109,7 @@ const fromText = (
 export const resolveDataKey = async ({
   vault,
   dataFile,
-  name = "data-key",
+  name = DEFAULT_NAME,
 }: {
   vault: KeyVault;
   /** The encrypted data file (`veri.db` in the company's folder). */
@@ -83,20 +117,6 @@ export const resolveDataKey = async ({
   /** The secret's name in the vault. Default `data-key`. */
   name?: string;
 }): Promise<ResolvedDataKey> => {
-  const store = async (
-    dataKey: DataKey,
-    isConfirmed: boolean
-  ): Promise<void> => {
-    const text = toText(dataKey, isConfirmed);
-    await vault.set(name, text);
-    const stored = await vault.read(name);
-    if (stored.status !== "found" || stored.value !== text)
-      throw new DataError(
-        DATA_TEXTS.encryption.keyNotStored,
-        "ENCRYPTION_KEY_NOT_STORED"
-      );
-  };
-
   const found = await vault.read(name);
   const kept = found.status === "found" ? fromText(found.value) : null;
   if (kept?.isConfirmed === true)
@@ -109,17 +129,17 @@ export const resolveDataKey = async ({
           readRecoveryEnvelope(dataFile),
           recoveryCode
         );
-        await store(dataKey, true);
+        await storeDataKey({ vault, dataKey, name });
         return dataKey;
       },
     };
   const created =
     kept === null ? createDataKey() : renewRecoveryCode(kept.dataKey);
-  await store(created.dataKey, false);
+  await store(vault, name, created.dataKey, false);
   return {
     status: "created",
     ...created,
-    confirm: () => store(created.dataKey, true),
+    confirm: () => storeDataKey({ vault, dataKey: created.dataKey, name }),
   };
 };
 

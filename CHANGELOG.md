@@ -6,6 +6,21 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-22
+
+### Added
+
+- `DestroyedRecord.anonymized`: the columns emptied when a destroyed record's row stayed, null when
+  it was deleted, so a restore's disposal is repeated the same way.
+- `storeDataKey`: keeps a key with a renewed recovery code once the user has the new code, or the key
+  of a data file another computer wrote.
+- `OUT_OF_MEMORY` with a sentence for the user, when an encrypted file does not fit in memory.
+
+### Fixed
+
+- `onRestored` also named rows that had only let go of a destroyed one (`changes: { detached }`): a
+  program that destroyed what it was given would have deleted a child for its parent's disposal.
+
 ## [2.9.0] - 2026-12-22
 
 ### Added

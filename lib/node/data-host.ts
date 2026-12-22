@@ -69,7 +69,12 @@ import {
   PRIVATE_FOLDER,
   restrict,
 } from "./private-files";
-import { isCorruption, isDiskFull, isReadOnly } from "./sqlite-errors";
+import {
+  isCorruption,
+  isDiskFull,
+  isOutOfMemory,
+  isReadOnly,
+} from "./sqlite-errors";
 
 /** What a program's engine gets when the data file opens. */
 type EngineContext = {
@@ -87,13 +92,22 @@ type EngineContext = {
 };
 
 /** A record destroyed in the data a restore replaced, which the restored data still holds. */
-type DestroyedRecord = { table: string; id: string; at: string };
+type DestroyedRecord = {
+  table: string;
+  id: string;
+  at: string;
+  /** The columns emptied when the row itself stayed (anonymised); null when it was deleted. */
+  anonymized: readonly string[] | null;
+};
 
 /** What a restore brought back (`onRestored`). */
 type RestoredData = {
   /** When the data was restored. */
   at: number;
-  /** The `purge` entries of the replaced data's journal the restored one does not have. */
+  /**
+   * The `purge` entries of the replaced data's journal the restored one does not have. A row that
+   * only let go of a destroyed one (`{"detached": …}`) was not destroyed and is not named.
+   */
   destroyed: readonly DestroyedRecord[];
   /** Whether the replaced data could be read; a damaged file's destroyed records are unknown. */
   complete: boolean;
@@ -589,11 +603,21 @@ export const createDataHost = <S extends object>({
       "SELECT 1 AS found FROM sqlite_schema WHERE type = 'table' AND name = 'data_tombstone'"
     ) === undefined
       ? []
-      : source.all<DestroyedRecord>(
-          `SELECT table_name AS "table", row_id AS id, at FROM data_journal
-            WHERE op = 'purge' AND table_name <> 'data_journal' AND changes <> '{"sample":true}'
-            ORDER BY seq`
-        );
+      : source
+          .all<
+            Omit<DestroyedRecord, "anonymized"> & { columns: string | null }
+          >(
+            `SELECT table_name AS "table", row_id AS id, at,
+                    json_extract(changes, '$.anonymized') AS columns FROM data_journal
+              WHERE op = 'purge' AND table_name <> 'data_journal' AND changes <> '{"sample":true}'
+                AND json_type(changes, '$.detached') IS NULL
+              ORDER BY seq`
+          )
+          .map(({ columns, ...record }) => ({
+            ...record,
+            anonymized:
+              columns === null ? null : (JSON.parse(columns) as string[]),
+          }));
 
   /** Notes, before a restore replaces the data, what was destroyed in it. */
   const noteRestore = (destroyed: readonly DestroyedRecord[]): void => {
@@ -903,6 +927,12 @@ export const createDataHost = <S extends object>({
     }
     if (isReadOnly(error))
       return { message: texts.readOnly, code: "READ_ONLY" };
+    // Only an encrypted file is held in memory whole.
+    if (encrypted && isOutOfMemory(error))
+      return {
+        message: DATA_TEXTS.encryption.outOfMemory,
+        code: "OUT_OF_MEMORY",
+      };
     const code =
       error instanceof Error &&
       "code" in error &&

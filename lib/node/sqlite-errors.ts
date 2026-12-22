@@ -1,5 +1,6 @@
 // SQLite's primary result codes (node:sqlite reports them as `errcode`); an extended code
 // keeps its primary code in the low byte. https://www.sqlite.org/rescode.html
+const SQLITE_NOMEM = 7;
 const SQLITE_READONLY = 8;
 const SQLITE_CORRUPT = 11;
 const SQLITE_FULL = 13;
@@ -43,3 +44,12 @@ export const isDiskFull = (error: unknown): boolean =>
 export const isReadOnly = (error: unknown): boolean =>
   sqliteCode(error) === SQLITE_READONLY ||
   READ_ONLY_CODES.has(systemCode(error));
+
+/**
+ * Whether the computer's memory did not suffice: SQLite's own code, Node's, or V8's refusal of a
+ * large block.
+ */
+export const isOutOfMemory = (error: unknown): boolean =>
+  sqliteCode(error) === SQLITE_NOMEM ||
+  systemCode(error) === "ERR_MEMORY_ALLOCATION_FAILED" ||
+  (error instanceof RangeError && /allocation failed/i.test(error.message));

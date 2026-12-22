@@ -33,7 +33,7 @@ import {
   readRecoveryEnvelope,
   sealFile,
 } from "./node/encrypted-file";
-import { resolveDataKey } from "./node/resolve-data-key";
+import { resolveDataKey, storeDataKey } from "./node/resolve-data-key";
 import type { KeyVault, ResolvedDataKey } from "./node/resolve-data-key";
 import { createCompanyRegistry } from "./node/company-registry";
 import type {
@@ -141,6 +141,7 @@ export {
   relieveMemory,
   renewRecoveryCode,
   resolveDataKey,
+  storeDataKey,
   restrict,
   SAFE_ATTACHMENT_NAME,
   SchemaTooNewError,

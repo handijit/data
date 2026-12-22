@@ -8,6 +8,7 @@ import {
   readRecoveryEnvelope,
   renewRecoveryCode,
   resolveDataKey,
+  storeDataKey,
   unwrapDataKey,
   type KeyVault,
 } from "../../lib/node";
@@ -169,6 +170,29 @@ describe("resolveDataKey", () => {
       expect(again.visits()).toEqual(["v1"]);
       again.tell({ type: "close" });
     }
+  });
+
+  test("should keep a renewed code only once it is stored", async () => {
+    const { vault } = memoryVault();
+    const first = await resolve(vault);
+    if (first.status !== "created") throw new Error(first.status);
+    await first.confirm();
+    writeData(first.dataKey);
+    const renewed = renewRecoveryCode(first.dataKey);
+    expect(await resolve(vault)).toEqual({
+      status: "ready",
+      dataKey: first.dataKey,
+    });
+    await storeDataKey({ vault, dataKey: renewed.dataKey });
+    expect(await resolve(vault)).toEqual({
+      status: "ready",
+      dataKey: renewed.dataKey,
+    });
+    await storeDataKey({ vault, dataKey: first.dataKey, name: "klinik" });
+    expect(await resolve(vault, "klinik")).toEqual({
+      status: "ready",
+      dataKey: first.dataKey,
+    });
   });
 
   test("should refuse to go on when the key store does not keep the key", async () => {

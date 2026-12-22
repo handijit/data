@@ -228,14 +228,15 @@ Types: `CellValue`, `WireCell`, `Sheet`, `SheetInfo`, `ReadResult`, `DataTable`,
 
 An [encrypted data file](#an-encrypted-data-file) adds:
 
-| Name                                                                                                           | What it does                                                                                                                              |
-| -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `createDataHost({ …, encrypted: true })`                                                                       | The same host over an encrypted file; `init` then carries `dataKey`.                                                                      |
-| `createBackupService({ …, dataKey })`                                                                          | Every part of a backup encrypted; `inspect(path, { recoveryCode? })` and `restore(path, { recoveryCode? })` open one of another computer. |
-| `resolveDataKey({ vault, dataFile, name? })`                                                                   | A start's key: `ready`, `created` (with `recoveryCode` and `confirm`) or `needs-code` (with `recover(code)`).                             |
-| `createDataKey()`, `renewRecoveryCode(dataKey)`, `unwrapDataKey(recovery, code)`, `readRecoveryEnvelope(path)` | The parts of it: a new key, a new code for the same key, the key back from a file's envelope and its code.                                |
-| `sealFile(dataKey, name, bytes)`, `openSealedFile(dataKey, name, bytes)`, `isSealed(bytes)`                    | An attachment, encrypted and bound to its file name.                                                                                      |
-| `openEncryptedCopy(path, dataKey, migrations?)`                                                                | A copy that stands alone (`copy-to`, the copy before a migration) as an in-memory database; the file is only read.                        |
+| Name                                                                                                           | What it does                                                                                                                                                                    |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createDataHost({ …, encrypted: true })`                                                                       | The same host over an encrypted file; `init` then carries `dataKey`.                                                                                                            |
+| `createBackupService({ …, dataKey })`                                                                          | Every part of a backup encrypted; `inspect(path, { recoveryCode? })` and `restore(path, { recoveryCode? })` open one of another computer.                                       |
+| `resolveDataKey({ vault, dataFile, name? })`                                                                   | A start's key: `ready`, `created` (with `recoveryCode` and `confirm`) or `needs-code` (with `recover(code)`).                                                                   |
+| `storeDataKey({ vault, dataKey, name? })`                                                                      | Keeps a key as this computer's with its code taken as printed: a renewed code once it is confirmed, or a key `unwrapDataKey` gave for a file this computer's key does not open. |
+| `createDataKey()`, `renewRecoveryCode(dataKey)`, `unwrapDataKey(recovery, code)`, `readRecoveryEnvelope(path)` | The parts of it: a new key, a new code for the same key, the key back from a file's envelope and its code.                                                                      |
+| `sealFile(dataKey, name, bytes)`, `openSealedFile(dataKey, name, bytes)`, `isSealed(bytes)`                    | An attachment, encrypted and bound to its file name.                                                                                                                            |
+| `openEncryptedCopy(path, dataKey, migrations?)`                                                                | A copy that stands alone (`copy-to`, the copy before a migration) as an in-memory database; the file is only read.                                                              |
 
 ### SQLite contract layer (`@handijitcom/data/sqlite`)
 
@@ -883,7 +884,8 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
   cannot answer it does not block the restore.
 - **A backup brings destroyed records back.** With `onRestored(engine, { at, destroyed, complete })`
   the host names, after a restore, every `purge` entry of the replaced data that the restored data
-  does not have: destroy those records again. The note is kept beside the data
+  does not have: destroy those records again; `anonymized` names the columns when the row itself stayed.
+  A row that only let go of a destroyed one (`changes: { detached: [...] }`) is not named. The note is kept beside the data
   (`veri.db.geri-yuklendi`, encrypted for an encrypted file) until the call has returned, so a program
   that stopped is told at its next start. `complete: false`: the replaced file was damaged and its
   disposals are unknown. On another computer nothing is known of disposals after the backup.
@@ -913,6 +915,7 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
     `ENCRYPTION_KEY_WRONG` and `NOT_ENCRYPTED` leave the files as they are.
   - A sort never spills to a temporary file. What the operating system itself writes of the
     process's memory (swap, hibernation) is outside the package's reach.
+  - `OUT_OF_MEMORY`: the computer's memory did not suffice; nothing is lost.
   - Memory: the database's size plus about a fifth, and for a second or two about 2.5 to 3 times the
     size while it opens or a copy is written. The largest database is 1,900 MB; growth past it is
     refused with `DATA_TOO_LARGE`. `queryCompanies`, `attachCompanies` and a restore's `upgrade` do

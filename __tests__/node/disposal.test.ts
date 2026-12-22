@@ -186,6 +186,26 @@ describe("destroying a record in a data file", () => {
               });
               return words.filter((_word, index) => !live.has(index + 1));
             },
+            anonymize: (input) => {
+              purgeRecord(data, {
+                table: PATIENT,
+                id: input as string,
+                anonymize: { name: "Anonim", phone: null },
+              });
+            },
+            detach: (input) => {
+              data.journal.append({
+                table: PATIENT.name,
+                rowId: input as string,
+                op: "purge",
+                version: null,
+                changes: { detached: ["guardian_id"] },
+                reason: null,
+              });
+            },
+            "no-memory": () => {
+              throw new RangeError("Array buffer allocation failed");
+            },
             "drop-tombstones": () => db.raw.exec("DROP TABLE data_tombstone"),
             "copy-inside": () => {
               db.transaction(() => {
@@ -300,6 +320,12 @@ describe("destroying a record in a data file", () => {
     plain.host.close();
   });
 
+  test("should say when the computer's memory does not suffice; a plain file needs none", () => {
+    expect(() => opened().op("no-memory")).toThrow(/^OUT_OF_MEMORY: .*belleği/);
+    rmSync(folders.dataDirectory, { recursive: true });
+    expect(() => opened(false).op("no-memory")).toThrow(/allocation failed/);
+  });
+
   test("should save at rest what an engine wrote after its answer", async () => {
     const { host } = opened();
     host.answer(1, { type: "op", channel: "later", input: "Sonradan" });
@@ -339,7 +365,12 @@ describe("destroying a record in a data file", () => {
         {
           at: expect.any(Number) as number,
           destroyed: [
-            { table: "clinic_patient", id, at: expect.any(String) as string },
+            {
+              table: "clinic_patient",
+              id,
+              at: expect.any(String) as string,
+              anonymized: null,
+            },
           ],
           complete: true,
         },
@@ -348,6 +379,31 @@ describe("destroying a record in a data file", () => {
       host.close();
       opened(encrypted, options).host.close();
       expect(told).toHaveLength(1);
+    });
+
+    test("should tell an anonymised row from a deleted one, and leave out one that only let go", () => {
+      const told: RestoredData[] = [];
+      const { op, tell, host } = opened(encrypted, {
+        onRestored: (_engine, restored) => void told.push(restored),
+      });
+      const [stays, child] = ["Zühre", "Çocuk"].map((name) =>
+        op<string>("add", { name, phone: "1" })
+      ) as [string, string];
+      const path = join(folders.root, "yedek.db");
+      tell({ type: "copy-to", path });
+      op("anonymize", stays);
+      op("detach", child);
+      tell({ type: "replace-with", path });
+      expect(told[0]?.destroyed).toEqual([
+        {
+          table: "clinic_patient",
+          id: stays,
+          at: expect.any(String) as string,
+          anonymized: ["name", "phone"],
+        },
+      ]);
+      expect(op("names")).toEqual(["Zühre", "Çocuk"]);
+      host.close();
     });
 
     test("should tell again at the next start until the program has taken it", () => {

@@ -120,6 +120,7 @@ const NODE_EXPORTS = [
   "relieveMemory",
   "renewRecoveryCode",
   "resolveDataKey",
+  "storeDataKey",
   "restrict",
   "SAFE_ATTACHMENT_NAME",
   "SchemaTooNewError",
