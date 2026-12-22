@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -33,7 +32,9 @@ import {
   RECORD_MAX_BYTES,
   RECORD_MAX_ROWS,
 } from "./encrypted-limits";
+import { databaseOf, databaseParts } from "./encrypted-parts";
 import { flush } from "./private-files";
+import { quoteName } from "./sql-name";
 
 /**
  * An encrypted database: SQLite works in memory, and the disk only ever sees the sealed copy and
@@ -45,9 +46,10 @@ type EncryptedDatabase = Database & {
   readonly copyId: () => string;
   /**
    * Makes everything committed since the last call durable. When it throws, memory is ahead of
-   * the disk: `discard` this database and open the file again.
+   * the disk: `discard` this database and open the file again. Growth past the largest size is
+   * refused, unless `isAlwaysTaken` (the file being opened, what makes room) or a row was destroyed.
    */
-  readonly save: () => void;
+  readonly save: (options?: { isAlwaysTaken?: boolean }) => void;
   /**
    * Writes the whole database again now, without anything destroyed records left behind; outside
    * a transaction. When it throws, `save` throws the same, and the file is opened again.
@@ -55,6 +57,8 @@ type EncryptedDatabase = Database & {
   readonly writeCopy: () => void;
   /** Writes the whole database again once the journal has grown large (at rest). */
   readonly compact: () => void;
+  /** Its size and the largest one it may grow to. */
+  readonly capacity: () => { bytes: number; maxBytes: number };
   /** Writes one encrypted file that opens on its own (a backup's copy). */
   readonly exportTo: (path: string) => void;
   /** Closes without saving. */
@@ -69,39 +73,10 @@ const PRAGMAS = [
   "PRAGMA secure_delete = ON",
 ];
 
-const quoted = (name: string): string => `"${name.replaceAll('"', '""')}"`;
-
-/** Gives an image's memory back now instead of at the next collection. */
-const release = (image: Uint8Array): void => {
-  // ES2024, newer than the types this package compiles against.
-  (
-    image.buffer as unknown as { transfer: (length: number) => unknown }
-  ).transfer(0);
-};
-
-/**
- * A database in memory holding `image`. `deserialize` alone would cap it at 1 GiB
- * (`SQLITE_CONFIG_MEMDB_MAXSIZE`), after which every write fails as if the disk were full; so
- * its pages move into an ordinary in-memory database, which a shared-cache name lets `VACUUM
- * INTO` reach.
- */
-const loadImage = (image: Uint8Array): DatabaseSync => {
-  const name = `file:handijit-${randomBytes(16).toString("hex")}?mode=memory&cache=shared`;
-  const raw = new DatabaseSync(name);
-  const loaded = new DatabaseSync(":memory:");
-  try {
-    loaded.deserialize(image);
-    release(image);
-    loaded.exec("PRAGMA temp_store = MEMORY");
-    loaded.exec(`VACUUM INTO '${name}'`);
-  } catch (error) {
-    raw.close();
-    throw error;
-  } finally {
-    loaded.close();
-  }
-  return raw;
-};
+const partMissing = (detail: string): Error =>
+  new DamagedFileError(`copy ${detail}`);
+const load = (parts: Iterable<Uint8Array>): DatabaseSync =>
+  databaseOf(parts, partMissing);
 
 /**
  * Applies the journal. Foreign keys and triggers are off meanwhile: what they did is in the
@@ -115,7 +90,7 @@ const replay = (raw: DatabaseSync, changes: readonly Uint8Array[]): void => {
     .all() as { name: string; sql: string }[];
   raw.exec("PRAGMA foreign_keys = OFF");
   raw.enableDefensive(false);
-  for (const { name } of triggers) raw.exec(`DROP TRIGGER ${quoted(name)}`);
+  for (const { name } of triggers) raw.exec(`DROP TRIGGER ${quoteName(name)}`);
   for (const [index, change] of changes.entries())
     // The default answer to a conflict is to stop: a change that does not fit is damage.
     if (!raw.applyChangeset(change))
@@ -150,7 +125,7 @@ const tablesToWatch = (
       {
         name,
         condition: (row: "OLD" | "NEW") =>
-          `WHEN ${open.map((column) => `${row}.${quoted(column.name)} IS NULL`).join(" OR ")} `,
+          `WHEN ${open.map((column) => `${row}.${quoteName(column.name)} IS NULL`).join(" OR ")} `,
       },
     ];
   });
@@ -174,7 +149,8 @@ const createWatch = (raw: DatabaseSync) => {
     const old = raw
       .prepare("SELECT name FROM temp.sqlite_schema WHERE type = 'trigger'")
       .all() as { name: string }[];
-    for (const { name } of old) raw.exec(`DROP TRIGGER temp.${quoted(name)}`);
+    for (const { name } of old)
+      raw.exec(`DROP TRIGGER temp.${quoteName(name)}`);
     for (const { name, condition } of tablesToWatch(raw))
       for (const [event, row] of [
         ["INSERT", "NEW"],
@@ -182,7 +158,7 @@ const createWatch = (raw: DatabaseSync) => {
         ["DELETE", "OLD"],
       ] as const)
         raw.exec(
-          `CREATE TEMP TRIGGER ${quoted(`handijit_${event}_${name}`)} AFTER ${event} ON main.${quoted(name)} ${condition(row)}BEGIN SELECT handijit_unrecorded(); END`
+          `CREATE TEMP TRIGGER ${quoteName(`handijit_${event}_${name}`)} AFTER ${event} ON main.${quoteName(name)} ${condition(row)}BEGIN SELECT handijit_unrecorded(); END`
         );
     const journal = raw
       .prepare(
@@ -214,8 +190,8 @@ const shapeOf = (raw: DatabaseSync): string =>
 
 /**
  * Takes what destroyed records left: their words in the search indexes, which go when an index's
- * segments are merged into one, then the copies SQLite leaves in a page's free space when it
- * splits one, which `secure_delete` does not reach and only writing the pages anew removes.
+ * segments are merged into one. A copy is written row by row, so what SQLite leaves in a page's
+ * free space never reaches the disk.
  */
 const eraseTraces = (raw: DatabaseSync): void => {
   const tables = raw
@@ -224,16 +200,15 @@ const eraseTraces = (raw: DatabaseSync): void => {
   for (const { name, sql } of tables)
     if (/^\s*CREATE\s+VIRTUAL\s+TABLE\s.*\sUSING\s+fts5\b/is.test(sql))
       raw.exec(
-        `INSERT INTO ${quoted(name)} (${quoted(name)}) VALUES ('optimize')`
+        `INSERT INTO ${quoteName(name)} (${quoteName(name)}) VALUES ('optimize')`
       );
-  raw.exec("VACUUM");
 };
 
-/** The database's size and how many rows this connection has changed so far. */
+/** The size of the database's data and how many rows this connection has changed so far. */
 const measure = (raw: DatabaseSync): { bytes: number; changed: number } =>
   raw
     .prepare(
-      "SELECT page_count * page_size AS bytes, total_changes() AS changed FROM pragma_page_count, pragma_page_size"
+      "SELECT (page_count - freelist_count) * page_size AS bytes, total_changes() AS changed FROM pragma_page_count, pragma_freelist_count, pragma_page_size"
     )
     .get() as { bytes: number; changed: number };
 
@@ -246,7 +221,7 @@ export const openEncryptedCopy = (
   key: DataKey,
   migrations: OpenOptions["migrations"] | null = null
 ): Database => {
-  const raw = loadImage(readCopy(path, key).image);
+  const raw = readCopy(path, key, load).database;
   const db = wrap(raw, path);
   try {
     for (const pragma of PRAGMAS) raw.exec(pragma);
@@ -265,11 +240,11 @@ type Files = { id: string; recovery: RecoveryEnvelope; journal: Journal };
 const createFiles = (
   path: string,
   dataKey: DataKey,
-  image: Uint8Array
+  raw: DatabaseSync
 ): Files => {
   const id = newFileId();
   const partial = `${path}${PARTIAL_SUFFIX}`;
-  writeCopy(partial, dataKey, image, { id, previous: null });
+  writeCopy(partial, dataKey, databaseParts(raw), { id, previous: null });
   const journal = startJournal(`${path}${JOURNAL_SUFFIX}`, dataKey, id);
   renameSync(partial, path);
   flush(dirname(path));
@@ -281,10 +256,9 @@ const loadFiles = (
   path: string,
   dataKey: DataKey
 ): { raw: DatabaseSync; files: Files } => {
-  const { image, ...copy } = readCopy(path, dataKey);
-  const saved = continueJournal(path, dataKey, copy);
-  const raw = loadImage(image);
+  const { database: raw, ...copy } = readCopy(path, dataKey, load);
   try {
+    const saved = continueJournal(path, dataKey, copy);
     replay(raw, saved.changes);
     const { id, recovery } = copy;
     return {
@@ -327,23 +301,16 @@ export const openEncryptedDatabase = ({
   const raw = loaded?.raw ?? new DatabaseSync(":memory:");
   const base = wrap(raw, path);
 
-  const withImage = <T>(work: (image: Uint8Array) => T): T => {
-    const image = raw.serialize();
-    try {
-      return work(image);
-    } finally {
-      release(image);
-    }
+  const exportTo = (target: string): void => {
+    writeCopy(target, dataKey, databaseParts(raw), {
+      id: newFileId(),
+      previous: null,
+    });
   };
-  const exportTo = (target: string): void =>
-    withImage((image) =>
-      writeCopy(target, dataKey, image, { id: newFileId(), previous: null })
-    );
-  const replaceFiles = ({ id: previous, journal }: Files): Files =>
-    withImage((image) => ({
-      ...replaceCopy(path, dataKey, image, { previous, journal }),
-      recovery: dataKey.recovery,
-    }));
+  const replaceFiles = ({ id: previous, journal }: Files): Files => ({
+    ...replaceCopy(path, dataKey, databaseParts(raw), { previous, journal }),
+    recovery: dataKey.recovery,
+  });
 
   let shape = shapeOf(raw);
   let files: Files;
@@ -352,8 +319,7 @@ export const openEncryptedDatabase = ({
     migrate(base, migrations, (from, to) =>
       beforeMigrate(from, to, base, exportTo)
     );
-    if (loaded === null)
-      files = withImage((image) => createFiles(path, dataKey, image));
+    if (loaded === null) files = createFiles(path, dataKey, raw);
     else if (
       shapeOf(raw) !== shape ||
       !sameRecovery(loaded.files.recovery, dataKey.recovery)
@@ -398,7 +364,7 @@ export const openEncryptedDatabase = ({
     }
   };
 
-  const save = (): void => {
+  const save: EncryptedDatabase["save"] = ({ isAlwaysTaken = false } = {}) => {
     // A copy that failed half way leaves the files behind memory.
     if (failure !== null) throw failure.error;
     // An open transaction is not committed: nothing to keep yet.
@@ -407,7 +373,7 @@ export const openEncryptedDatabase = ({
     if (purge) eraseTraces(raw);
     const { bytes, changed } = measure(raw);
     // Only growth is refused, so a full program can still read, export and delete.
-    if (bytes > maxBytes && bytes > saved.bytes)
+    if (!isAlwaysTaken && !purge && bytes > maxBytes && bytes > saved.bytes)
       throw new DataError(DATA_TEXTS.encryption.tooLarge, "DATA_TOO_LARGE");
     if (
       purge ||
@@ -440,15 +406,21 @@ export const openEncryptedDatabase = ({
     copyId: () => files.id,
     save,
     writeCopy: writeCopyNow,
+    capacity: () => ({ bytes: measure(raw).bytes, maxBytes }),
     compact: () => {
       const size = files.journal.size();
       if (size <= JOURNAL_REST_BYTES) return;
       if (size > measure(raw).bytes / 10) writeWhole();
     },
-    exportTo,
+    exportTo: (target) => {
+      const { changed } = measure(raw);
+      exportTo(target);
+      // The rows of the parts were counted as changes of this connection.
+      saved.changed += measure(raw).changed - changed;
+    },
     close: () => {
       try {
-        save();
+        save({ isAlwaysTaken: true });
         files.journal.close();
       } finally {
         discard();

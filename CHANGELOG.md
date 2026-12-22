@@ -6,6 +6,35 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.17.0] - 2026-12-22
+
+An encrypted file holds far more, and needs less memory. A plain file is written as before.
+
+### Added
+
+- Journal entries older than 90 days are packed at rest into compressed blocks (`packJournal`,
+  `data_journal_pack`): about 50 bytes an entry instead of about 800. The hash chain goes through the
+  blocks; `journal.read`, `changedRows`, `verify` and `redact` do too. `packedEntries` reads them.
+- `journal.read({ since, reason })`.
+- `createDataHost({ takenWhenFull })`: the channels whose writes a full encrypted file still takes, such as
+  the day's start and a destruction's first step.
+- `{ type: "capacity" }`: how full an encrypted file is and how many months the room lasts (`DataCapacity`).
+
+### Changed
+
+- A copy of an encrypted file is written and read in parts, not as one block of memory. Files and
+  backups of 2.16 and earlier open; an earlier version refuses a file of 2.17 (`SCHEMA_TOO_NEW`) and leaves
+  it as it is.
+- `DATA_TOO_LARGE` says what to do: destroy files past their retention, or call support.
+
+### Fixed
+
+- A full encrypted file could not be opened: what the program writes at a start was refused as growth, and
+  so was a destruction that would have made room. Both are taken now, and so is the host's own work at rest and
+  at the close.
+- A full disk no longer keeps the program from opening: `markOpened` of the company registry and the host's
+  open marker are let go (`ENOSPC`). A write is still refused with `DISK_FULL`.
+
 ## [2.16.0] - 2026-12-22
 
 ### Added

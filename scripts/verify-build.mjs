@@ -9,7 +9,14 @@ import { pathToFileURL } from "node:url";
 const PEERS = ["@handijitcom/decimal", "@handijitcom/tr"];
 const ALLOWED = {
   index: PEERS,
-  node: [...PEERS, "node:*", "@handijitcom/data", "@handijitcom/data/sheet"],
+  // The data host packs the journal at rest: the sqlite entry loads wherever Node does.
+  node: [
+    ...PEERS,
+    "node:*",
+    "@handijitcom/data",
+    "@handijitcom/data/sheet",
+    "@handijitcom/data/sqlite",
+  ],
   sqlite: [...PEERS, "node:*", "@handijitcom/data", "@handijitcom/data/sheet"],
   sheet: ["node:*", "@handijitcom/data"],
   electron: ["@handijitcom/data"],

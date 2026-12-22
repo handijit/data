@@ -321,8 +321,10 @@ describe("copies, checks and memory", () => {
     const path = join(root, "a.db");
     const db = openDatabase({ path, migrations: [table("t", 1)] });
     db.raw.exec("CREATE INDEX t_v ON t (v)");
-    for (let index = 0; index < 2000; index += 1)
-      db.run("INSERT INTO t (v) VALUES (?)", `value ${String(index)}`);
+    db.transaction(() => {
+      for (let index = 0; index < 2000; index += 1)
+        db.run("INSERT INTO t (v) VALUES (?)", `value ${String(index)}`);
+    });
     db.close();
     // Damage an index on purpose: the table and its index disagree. Node 25+ opens connections
     // in defensive mode, which forbids editing the schema; this one opts out.

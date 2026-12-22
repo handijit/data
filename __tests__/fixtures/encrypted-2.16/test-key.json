@@ -1,0 +1,10 @@
+{
+  "key": "mHRxcqvJChtjYQr4zUAggg79SZUhrCJC/Zir5rcyBNo=",
+  "recovery": {
+    "keyId": "fb4f5c9305d503f0677d2bfd215a74cd",
+    "salt": "5fb308b3acfd27ee3c6150805df951fd",
+    "nonce": "854d2de38b551ad319bf8b03",
+    "tag": "aa7f3d7169ea8eff21a79fe5db81694b",
+    "data": "1e4048a7db6ee75d0ee392b2f33cd59008905270b1c2856dcc5e8701011e0db2"
+  }
+}

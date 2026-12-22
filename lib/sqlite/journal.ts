@@ -1,16 +1,20 @@
 import { Buffer } from "node:buffer";
-import { randomBytes } from "node:crypto";
 
 import { canonicalJson } from "@handijitcom/data";
 import type { JsonValue } from "@handijitcom/data";
 
 import type { SqlConnection, SqlValue } from "./connection";
 import { sha256Hex } from "./hash";
-
-/** What happened to a row (data contract §9.2); `event` is an audit event (`approval.decided`,
- * `view`). */
-export type JournalOp =
-  "insert" | "update" | "delete" | "restore" | "purge" | "event";
+import {
+  contentDigest,
+  entryHash,
+  GENESIS_HASH,
+  newSalt,
+  REDACTED,
+  type JournalOp,
+  type StoredEntry,
+} from "./journal-entry";
+import { packedEntries, redactPacked, verifyPacks } from "./journal-pack";
 
 /** One entry to append. */
 export type JournalInput = {
@@ -64,11 +68,17 @@ export type Journal = {
     data?: Readonly<Record<string, unknown>>;
     reason?: string | null;
   }) => JournalEntry;
-  /** Entries in order, filtered; at most `limit` (default 500) from `after` (a seq). */
+  /**
+   * Entries in order, filtered; at most `limit` (default 500) from `after` (a seq) and from the
+   * instant `since`. Entries packed at rest (`packJournal`) are answered like the others, which a
+   * statement over `data_journal` does not do.
+   */
   read: (options?: {
     after?: number;
+    since?: string;
     table?: string;
     rowId?: string;
+    reason?: string;
     limit?: number;
   }) => JournalEntry[];
   /** The rows changed after `after` (up to `upTo`), each once with its last seq: what a sync sends. */
@@ -78,7 +88,10 @@ export type Journal = {
   }) => { table: string; rowId: string; seq: number }[];
   /** The last seq (0 when empty). */
   lastSeq: () => number;
-  /** Recomputes the chain from the first entry; reports the first break. */
+  /**
+   * Recomputes the chain from the first entry; reports the first break. In a packed block that is
+   * the block's first entry.
+   */
   verify: () => JournalVerification;
   /**
    * Removes the values and the reasons of one row's entries (KVKK disposal, data contract §9.5):
@@ -90,27 +103,7 @@ export type Journal = {
   redact: (table: string, rowId: string) => number;
 };
 
-/** The hash before the first entry. */
-export const GENESIS_HASH = "0".repeat(64);
 const PAGE = 1000;
-
-/** A journal row as SQLite keeps it. */
-export type StoredEntry = {
-  seq: number;
-  at: string;
-  actor_user_id: string | null;
-  actor_node_id: string;
-  table_name: string;
-  row_id: string;
-  op: JournalOp;
-  version: number | null;
-  changes: string;
-  reason: string | null;
-  prev_hash: string;
-  hash: string;
-  /** Null: an entry of an earlier version; empty: a redacted one. */
-  salt: string | null;
-};
 
 /** A value as the journal can hold it in JSON: bytes as base64, big integers as text. */
 export const jsonValue = (value: unknown): JsonValue => {
@@ -126,59 +119,6 @@ export const jsonValue = (value: unknown): JsonValue => {
     return object;
   }
   return value as JsonValue;
-};
-
-const REDACTED = /^\{"\$redacted":"([0-9a-f]{64})"\}$/;
-
-/**
- * The digest of an entry's changes: of the text itself, or the one a redaction kept, so a
- * disposed record's values can leave the journal without breaking the chain.
- */
-const changesDigest = (changes: string): string =>
-  REDACTED.exec(changes)?.[1] ?? sha256Hex(changes);
-
-/** The digest of a salted entry's changes and reason together, or the one a redaction kept. */
-const contentDigest = ({
-  salt,
-  changes,
-  reason,
-}: Pick<StoredEntry, "salt" | "changes" | "reason">): string =>
-  (salt === "" && reason === null ? REDACTED.exec(changes)?.[1] : undefined) ??
-  sha256Hex(`${String(salt)}\n${canonicalJson({ changes, reason })}`);
-
-/** The salt of a new entry. */
-export const newSalt = (): string => randomBytes(16).toString("hex");
-
-/** The chain hash of an entry: the one before it and its fields with its content's digest. */
-export const entryHash = (entry: Omit<StoredEntry, "hash">): string => {
-  if (entry.salt !== null)
-    return sha256Hex(
-      `${entry.prev_hash}\n${canonicalJson({
-        seq: entry.seq,
-        at: entry.at,
-        actor_user_id: entry.actor_user_id,
-        actor_node_id: entry.actor_node_id,
-        table_name: entry.table_name,
-        row_id: entry.row_id,
-        op: entry.op,
-        version: entry.version,
-        content: contentDigest(entry),
-      })}`
-    );
-  return sha256Hex(
-    `${entry.prev_hash}\n${canonicalJson({
-      seq: entry.seq,
-      at: entry.at,
-      actor_user_id: entry.actor_user_id,
-      actor_node_id: entry.actor_node_id,
-      table_name: entry.table_name,
-      row_id: entry.row_id,
-      op: entry.op,
-      version: entry.version,
-      changes: changesDigest(entry.changes),
-      reason: entry.reason,
-    })}`
-  );
 };
 
 /** The journal event a reseal is recorded by, and the row it names: the chain itself. */
@@ -322,44 +262,60 @@ export const createJournal = (
         reason,
       });
     },
-    read: ({ after = 0, table, rowId, limit = 500 } = {}) => {
+    read: ({ after = 0, since, table, rowId, reason, limit = 500 } = {}) => {
+      const found: StoredEntry[] = [];
+      for (const entry of packedEntries(db, { after, since, table, rowId })) {
+        if (reason !== undefined && entry.reason !== reason) continue;
+        if (found.length >= limit) break;
+        found.push(entry);
+      }
       const conditions = ["seq > ?"];
       const params: SqlValue[] = [after];
-      if (table !== undefined) {
-        conditions.push("table_name = ?");
-        params.push(table);
-      }
-      if (rowId !== undefined) {
-        conditions.push("row_id = ?");
-        params.push(rowId);
-      }
-      params.push(limit);
-      return (
-        db
+      for (const [condition, value] of [
+        ["at >= ?", since],
+        ["table_name = ?", table],
+        ["row_id = ?", rowId],
+        ["reason = ?", reason],
+      ] as const)
+        if (value !== undefined) {
+          conditions.push(condition);
+          params.push(value);
+        }
+      params.push(limit - found.length);
+      return [
+        ...found,
+        ...(db
           .prepare(
             `SELECT * FROM data_journal WHERE ${conditions.join(" AND ")} ORDER BY seq LIMIT ?`
           )
-          .all(...params) as StoredEntry[]
-      ).map(toEntry);
+          .all(...params) as StoredEntry[]),
+      ].map(toEntry);
     },
-    changedRows: ({ after, upTo = Number.MAX_SAFE_INTEGER }) =>
-      (
-        db
-          .prepare(
-            `SELECT table_name, row_id, MAX(seq) AS seq FROM data_journal
-              WHERE seq > ? AND seq <= ? AND op <> 'event'
-              GROUP BY table_name, row_id ORDER BY seq`
-          )
-          .all(after, upTo) as {
-          table_name: string;
-          row_id: string;
-          seq: number;
-        }[]
-      ).map((row) => ({
-        table: row.table_name,
-        rowId: row.row_id,
-        seq: row.seq,
-      })),
+    changedRows: ({ after, upTo = Number.MAX_SAFE_INTEGER }) => {
+      const rows = new Map<
+        string,
+        { table: string; rowId: string; seq: number }
+      >();
+      const add = (table: string, rowId: string, seq: number): void => {
+        rows.set(`${table}\u0000${rowId}`, { table, rowId, seq });
+      };
+      for (const entry of packedEntries(db, { after, upTo }))
+        if (entry.op !== "event")
+          add(entry.table_name, entry.row_id, entry.seq);
+      for (const row of db
+        .prepare(
+          `SELECT table_name, row_id, MAX(seq) AS seq FROM data_journal
+            WHERE seq > ? AND seq <= ? AND op <> 'event'
+            GROUP BY table_name, row_id`
+        )
+        .all(after, upTo) as {
+        table_name: string;
+        row_id: string;
+        seq: number;
+      }[])
+        add(row.table_name, row.row_id, row.seq);
+      return [...rows.values()].toSorted((a, b) => a.seq - b.seq);
+    },
     lastSeq: () => last().seq,
     redact: (table, rowId) => {
       const read = (): StoredEntry[] =>
@@ -387,12 +343,12 @@ export const createJournal = (
       const open = rows.filter((row) => row.salt !== "");
       for (const row of open)
         update.run(`{"$redacted":"${contentDigest(row)}"}`, row.seq);
-      return open.length;
+      return open.length + redactPacked(db, table, rowId);
     },
     verify: () => {
-      let previousHash = GENESIS_HASH;
-      let count = 0;
-      let after = 0;
+      const packs = verifyPacks(db);
+      if (!packs.ok) return packs;
+      let { count, lastHash: previousHash, lastSeq: after } = packs;
       for (;;) {
         const page = db
           .prepare(

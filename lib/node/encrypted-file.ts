@@ -29,7 +29,8 @@ import { flush, PRIVATE_FILE } from "./private-files";
 /**
  * The files of an encrypted database (`docs` in the README, "An encrypted data file"):
  *
- * - the copy (`veri.db`): the whole database, sealed in frames of 4 MB;
+ * - the copy (`veri.db`): the whole database in parts (`encrypted-parts.ts`), sealed in frames of
+ *   4 MB;
  * - the journal (`veri.db-gunluk`): one record per saved request since that copy.
  *
  * Both are a plain header and a row of records. A record is sealed with AES-256-GCM under a key
@@ -44,6 +45,8 @@ const PLAIN_MAGIC = Buffer.from("SQLite format 3");
 const MARK = Buffer.from("KYT1");
 const CIPHER = "aes-256-gcm";
 const FORMAT = 1;
+/** The copy's: a row of parts. Its first form was one image, which reads as one part. */
+const COPY_FORMAT = 2;
 const FRAME = 4 * 1024 * 1024;
 const MAX_HEADER = 64 * 1024;
 /** mark 4, length 4, kind 1, place 8, nonce 12, tag 16 */
@@ -59,6 +62,8 @@ const FRAME_LAST = 1;
 const JOURNAL_BEGIN = 2;
 const JOURNAL_CHANGES = 3;
 const JOURNAL_END = 4;
+/** The last frame of a part that another part follows. */
+const FRAME_PART = 5;
 
 type Header = {
   v: number;
@@ -204,8 +209,8 @@ const parseHeader = (
   } catch {
     throw new DamagedFileError("header");
   }
-  if (typeof header?.v === "number" && header.v > FORMAT)
-    throw new SchemaTooNewError(header.v, FORMAT, "encrypted file");
+  if (typeof header?.v === "number" && header.v > COPY_FORMAT)
+    throw new SchemaTooNewError(header.v, COPY_FORMAT, "encrypted file");
   if (
     header === null ||
     !/^[0-9a-f]{32}$/.test(String(header.id)) ||
@@ -272,17 +277,24 @@ const writeWhole = (path: string, parts: Iterable<Uint8Array>): number => {
   }
 };
 
-type Frame = { plain: Uint8Array; isLast: boolean };
+type Frame = { plain: Uint8Array; kind: number };
 
-const framesOf = function* (image: Uint8Array): Generator<Frame> {
-  for (let from = 0; from < image.length; from += FRAME)
-    yield {
-      plain: image.subarray(from, from + FRAME),
-      isLast: from + FRAME >= image.length,
-    };
+/** The parts in frames; the last one is known only when no other follows. */
+const framesOf = function* (parts: Iterable<Uint8Array>): Generator<Frame> {
+  let held: Buffer | null = null;
+  for (const part of parts) {
+    // A part's memory is given back when the next is asked for, so its last frame is a copy.
+    if (held !== null) yield { plain: held, kind: FRAME_PART };
+    const whole = Math.max(0, Math.ceil(part.length / FRAME) - 1) * FRAME;
+    for (let from = 0; from < whole; from += FRAME)
+      yield { plain: part.subarray(from, from + FRAME), kind: FRAME_MORE };
+    held = Buffer.from(part.subarray(whole));
+  }
+  // A database is never without its first part, the list.
+  yield { plain: held as Buffer, kind: FRAME_LAST };
 };
 
-const sealedParts = function* (
+const sealedFrames = function* (
   key: Uint8Array,
   header: Header,
   frames: Iterable<Frame>
@@ -291,8 +303,8 @@ const sealedParts = function* (
   const seal = sealOf(key, header, bytes);
   yield bytes;
   let place = 0;
-  for (const { plain, isLast } of frames) {
-    yield* sealRecord(seal, place, isLast ? FRAME_LAST : FRAME_MORE, plain);
+  for (const { plain, kind } of frames) {
+    yield* sealRecord(seal, place, kind, plain);
     place += 1;
   }
 };
@@ -300,29 +312,24 @@ const sealedParts = function* (
 /** Which copy a new one is: its id, and the id of the one whose place it takes. */
 type CopyIdentity = { id: string; previous: string | null };
 
-/** Writes a database image as an encrypted copy, whole and synced, at `path`. */
+/** Writes a database's parts as an encrypted copy, whole and synced, at `path`. */
 export const writeCopy = (
   path: string,
   { key, recovery }: DataKey,
-  image: Uint8Array,
+  parts: Iterable<Uint8Array>,
   { id, previous }: CopyIdentity
 ): void => {
   const header: Header = {
-    v: FORMAT,
+    v: COPY_FORMAT,
     kind: "database",
     id,
     previous,
     recovery,
   };
-  writeWhole(path, sealedParts(key, header, framesOf(image)));
+  writeWhole(path, sealedFrames(key, header, framesOf(parts)));
 };
 
-type OpenCopy = {
-  header: Header;
-  /** The database's size. */
-  size: number;
-  frames: () => Generator<Frame>;
-};
+type OpenCopy = { header: Header; frames: () => Generator<Frame> };
 
 /** Opens the copy at `path` frame by frame; a frame that does not open throws. */
 const withCopy = <T>(
@@ -336,7 +343,6 @@ const withCopy = <T>(
     const { header, bytes, end } = parseHeader(readStart(file, fileSize));
     if (header.kind !== "database") throw new DamagedFileError("not a copy");
     const seal = sealOf(key.key, header, bytes);
-    const count = Math.ceil((fileSize - end) / (FRAME + RECORD_HEAD));
     const frames = function* (): Generator<Frame> {
       const buffer = Buffer.allocUnsafeSlow(FRAME + RECORD_HEAD);
       let at = end;
@@ -348,44 +354,47 @@ const withCopy = <T>(
           throw unreadable(key, header, `copy frame ${String(place)}`);
         at += frame.next;
         isLast = frame.kind === FRAME_LAST;
-        yield { plain: frame.plain, isLast };
+        yield { plain: frame.plain, kind: frame.kind };
       }
       if (!isLast || at < fileSize) throw new DamagedFileError("copy length");
     };
-    return work({
-      header,
-      size: Math.max(0, fileSize - end - count * RECORD_HEAD),
-      frames,
-    });
+    return work({ header, frames });
   } finally {
     closeSync(file);
   }
 };
 
-/** The database image in the copy at `path`, with the copy's identity. */
-export const readCopy = (
-  path: string,
-  key: DataKey
-): {
-  image: Uint8Array;
-  id: string;
-  previous: string | null;
-  recovery: RecoveryEnvelope;
-} =>
-  withCopy(path, key, ({ header, size, frames }) => {
-    const image = new Uint8Array(size);
+/** Frames put together again, a part at a time. */
+const partsOf = function* (frames: Iterable<Frame>): Generator<Uint8Array> {
+  let held: Uint8Array[] = [];
+  for (const { plain, kind } of frames) {
+    held.push(plain);
+    if (kind === FRAME_MORE) continue;
+    const part = new Uint8Array(
+      held.reduce((sum, { length }) => sum + length, 0)
+    );
     let at = 0;
-    for (const { plain } of frames()) {
-      image.set(plain, at);
-      at += plain.length;
+    for (const piece of held) {
+      part.set(piece, at);
+      at += piece.length;
     }
-    return {
-      image,
-      id: header.id,
-      previous: header.previous ?? null,
-      recovery: header.recovery,
-    };
-  });
+    held = [];
+    yield part;
+  }
+};
+
+/** Reads the copy at `path`: `load` takes the database's parts, and is told the copy's identity. */
+export const readCopy = <T>(
+  path: string,
+  key: DataKey,
+  load: (parts: Iterable<Uint8Array>) => T
+): CopyIdentity & { recovery: RecoveryEnvelope; database: T } =>
+  withCopy(path, key, ({ header, frames }) => ({
+    id: header.id,
+    previous: header.previous ?? null,
+    recovery: header.recovery,
+    database: load(partsOf(frames())),
+  }));
 
 /**
  * Writes the copy at `source` again at `target` under `to` (its key, its recovery envelope), a
@@ -400,13 +409,13 @@ export const resealCopy = (
 ): void => {
   withCopy(source, from, ({ frames }) => {
     const header: Header = {
-      v: FORMAT,
+      v: COPY_FORMAT,
       kind: "database",
       id,
       previous,
       recovery: to.recovery,
     };
-    writeWhole(target, sealedParts(to.key, header, frames()));
+    writeWhole(target, sealedFrames(to.key, header, frames()));
   });
 };
 
@@ -506,13 +515,13 @@ export const startJournal = (
 export const replaceCopy = (
   path: string,
   key: DataKey,
-  image: Uint8Array,
+  parts: Iterable<Uint8Array>,
   { previous, journal }: { previous: string; journal: Journal }
 ): { id: string; journal: Journal } => {
   const id = newFileId();
   const journalPath = `${path}${JOURNAL_SUFFIX}`;
   const partial = `${path}${PARTIAL_SUFFIX}`;
-  writeCopy(partial, key, image, { id, previous });
+  writeCopy(partial, key, parts, { id, previous });
   let started: { seal: Seal; size: number };
   try {
     started = writeJournal(journalPath, key, id);

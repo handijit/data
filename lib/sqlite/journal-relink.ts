@@ -1,6 +1,6 @@
 import type { SqlConnection, Transaction } from "./connection";
-import type { Journal, StoredEntry } from "./journal";
-import { entryHash, GENESIS_HASH } from "./journal";
+import type { Journal } from "./journal";
+import { entryHash, GENESIS_HASH, type StoredEntry } from "./journal-entry";
 
 /** The journal event a relink is recorded by (`relinkSampleRemoval`). */
 export const RELINKED_EVENT = "data.journal_relinked";

@@ -9,5 +9,5 @@ export const JOURNAL_REST_BYTES = 16 * 1024 * 1024;
  */
 export const RECORD_MAX_ROWS = 100_000;
 export const RECORD_MAX_BYTES = JOURNAL_MAX_BYTES;
-/** The largest database: a copy takes it as one block of memory, under the same 2 GiB. */
+/** The largest database: it is whole in the computer's memory, and read whole at every start. */
 export const MAX_BYTES = 1900 * 1024 * 1024;

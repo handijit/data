@@ -171,6 +171,8 @@ const SQLITE_EXPORTS = [
   "migrateModule",
   "moduleSchemaVersion",
   "notSampleSql",
+  "packedEntries",
+  "packJournal",
   "purgeRecord",
   "readCompany",
   "readCompanyLogo",

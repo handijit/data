@@ -36,7 +36,7 @@ export const DATA_TEXTS = {
     keyNotStored:
       "Şifreleme anahtarı bu bilgisayarda saklanamadı; veri dosyası oluşturulmadı. Programı kapatıp yeniden açın; sürerse destek ekibine yazın.",
     tooLarge:
-      "Şifreli veri dosyası en büyük boyutuna ulaştı; yeni kayıt kaydedilmedi. Kayıtlarınız olduğu gibi duruyor; destek ekibine yazın.",
+      "Kayıtlarınız programın tutabileceği en büyük boyuta ulaştı; son işlem kaydedilmedi, önceki kayıtlarınız olduğu gibi duruyor. Saklama süresi dolan dosyaları imha ederek yer açın ya da destek ekibini arayın.",
     outOfMemory:
       "Bilgisayarın belleği yetmedi; işlem kaydedilmedi, kayıtlarınız olduğu gibi duruyor. Açık başka programları kapatıp yeniden deneyin; sürerse bilgisayarın belleği artırılmalı.",
     codeNeeded:

@@ -4,8 +4,13 @@ import type { JsonValue } from "@handijitcom/data";
 import type { SqlConnection } from "./connection";
 import { identifier } from "./connection";
 import type { DataContext } from "./context";
-import type { StoredEntry } from "./journal";
-import { entryHash, GENESIS_HASH, jsonValue, newSalt } from "./journal";
+import { jsonValue } from "./journal";
+import {
+  entryHash,
+  GENESIS_HASH,
+  newSalt,
+  type StoredEntry,
+} from "./journal-entry";
 import type { LegacyTime } from "./legacy-id";
 import { toTime } from "./legacy-id";
 

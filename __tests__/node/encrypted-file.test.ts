@@ -189,7 +189,7 @@ describe("the encrypted copy and its journal", () => {
     expect(outcome(withHeader("null"), journal)).toBe("corrupt");
     expect(outcome(withHeader("{"), journal)).toBe("corrupt");
     expect(outcome(withHeader('{"v":1}'), journal)).toBe("corrupt");
-    expect(outcome(withHeader('{"v":2}'), journal)).toBe("SCHEMA_TOO_NEW");
+    expect(outcome(withHeader('{"v":3}'), journal)).toBe("SCHEMA_TOO_NEW");
     // A journal in the copy's place, a copy cut after a whole frame, one with bytes added.
     expect(outcome(journal, journal)).toBe("corrupt");
     const end = 12 + copy.readUInt32LE(8);

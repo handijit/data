@@ -8,6 +8,7 @@ import type { SqlConnection } from "./connection";
  */
 const BOOKKEEPING: ReadonlySet<string> = new Set([
   "data_journal",
+  "data_journal_pack",
   "data_sample",
   "data_schema",
   "data_node",

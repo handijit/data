@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ import { isId, newId, nowUtc, uniqueKey } from "@handijitcom/data";
 import { compareTr } from "@handijitcom/tr";
 
 import { flush, PRIVATE_FILE, PRIVATE_FOLDER, restrict } from "./private-files";
+import { isDiskFull } from "./sqlite-errors";
 
 /** One company file in the registry (`companies.json`, data contract §6.2). */
 export type CompanyEntry = {
@@ -43,7 +45,7 @@ export type CompanyRegistry = {
   rename: (id: string, name: string) => CompanyEntry;
   archive: (id: string) => CompanyEntry;
   unarchive: (id: string) => CompanyEntry;
-  /** Records that the program opened it now. */
+  /** Records that the program opened it now; a full disk only leaves the old time standing. */
   markOpened: (id: string) => CompanyEntry;
   paths: (id: string) => CompanyPaths;
   /**
@@ -319,8 +321,16 @@ export const createCompanyRegistry = ({
         archivedAt: entry.archivedAt ?? now(),
       })),
     unarchive: (id) => change(id, (entry) => ({ ...entry, archivedAt: null })),
-    markOpened: (id) =>
-      change(id, (entry) => ({ ...entry, lastOpenedAt: now() })),
+    markOpened: (id) => {
+      try {
+        return change(id, (entry) => ({ ...entry, lastOpenedAt: now() }));
+      } catch (error) {
+        // The order of the picker is not worth a program that does not open.
+        if (!isDiskFull(error)) throw error;
+        rmSync(`${file}.tmp`, { force: true });
+        return read().find((entry) => entry.id === id) as CompanyEntry;
+      }
+    },
     paths,
     grants: () =>
       Object.fromEntries(

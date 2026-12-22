@@ -25,6 +25,7 @@ import {
 import type {
   AttachmentRef,
   DataHostApi,
+  DataCapacity,
   DataManifest,
   DataFailure,
   DataKey,
@@ -37,6 +38,8 @@ import {
   readSpreadsheetFile,
   type ReadSpreadsheetOptions,
 } from "@handijitcom/data/sheet";
+
+import { packedEntries, packJournal } from "@handijitcom/data/sqlite";
 
 import { copyInThread } from "./copy-in-thread";
 import {
@@ -208,6 +211,12 @@ type DataHostOptions<S extends object> = {
    * SQLite file.
    */
   encrypted?: boolean;
+  /**
+   * The channels whose writes are taken though an encrypted file has reached its largest size
+   * (`capacity`): what a program needs to start its day and what destroys records to make room.
+   * Any other write that would grow it is refused (`DATA_TOO_LARGE`).
+   */
+  takenWhenFull?: readonly string[];
   /** Limits and texts of `read-sheet`. */
   readSheet?: ReadSpreadsheetOptions;
   /** The clock; `Date.now()` by default. */
@@ -271,6 +280,59 @@ export const dataFileNames = (
  * so a backup's manifest stays the same text. The version and health always win over
  * a summary key of the same name.
  */
+/**
+ * How long a journal entry stays a row of an encrypted file; then it is packed. Such a file is
+ * whole in memory, so its size is what a program can hold.
+ */
+const JOURNAL_ROWS_MS = 90 * 24 * 60 * 60 * 1000;
+/** Blocks of 1,000 entries packed at one rest: about a tenth of a second each. */
+const PACKS_PER_REST = 5;
+
+type StoredPurge = {
+  table_name: string;
+  row_id: string;
+  at: string;
+  changes: string;
+};
+
+/** Younger data says nothing of its pace. */
+const MIN_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const MONTH_MS = (365.25 / 12) * 24 * 60 * 60 * 1000;
+
+/**
+ * How long the room left lasts: the data grows with its journal, so the entries of the last 90
+ * days at the data's mean size an entry are its pace.
+ */
+const capacityOf = (
+  db: Database,
+  size: { bytes: number; maxBytes: number },
+  now: number
+): DataCapacity => {
+  const has = (table: string): boolean =>
+    db.get(
+      "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+      table
+    ) !== undefined;
+  if (!has("data_tombstone")) return { ...size, monthsLeft: null };
+  const since = now - JOURNAL_ROWS_MS;
+  const { first, last, recent } = db.get<{
+    first: string | null;
+    last: number | null;
+    recent: number;
+  }>(
+    `SELECT (SELECT ${has("data_journal_pack") ? "first_at FROM data_journal_pack ORDER BY from_seq" : "at FROM data_journal ORDER BY seq"} LIMIT 1) AS first,
+            (SELECT MAX(seq) FROM data_journal) AS last,
+            (SELECT COUNT(*) FROM data_journal WHERE at >= ?) AS recent`,
+    new Date(since).toISOString()
+  ) as { first: string | null; last: number | null; recent: number };
+  const start = Date.parse(first ?? "");
+  if (!(now - start >= MIN_AGE_MS) || last === null || recent === 0)
+    return { ...size, monthsLeft: null };
+  const pace = ((size.bytes / last) * recent) / (now - Math.max(start, since));
+  const left = Math.max(0, size.maxBytes - size.bytes) / pace / MONTH_MS;
+  return { ...size, monthsLeft: Math.floor(left) };
+};
+
 const manifestWith = <S extends object>(
   summary: S,
   version: number,
@@ -308,6 +370,7 @@ export const createDataHost = <S extends object>({
   quickCheckMaxBytes = QUICK_CHECK_MAX_BYTES,
   crashCheckMaxBytes = CRASH_CHECK_MAX_BYTES,
   encrypted = false,
+  takenWhenFull = [],
   readSheet = {},
   now = () => Date.now(),
   texts: customTexts = {},
@@ -537,7 +600,12 @@ export const createDataHost = <S extends object>({
       throw error;
     }
     restrict(path, PRIVATE_FILE);
-    writeFileSync(file(names.openMarker), String(process.pid));
+    try {
+      writeFileSync(file(names.openMarker), String(process.pid));
+    } catch (error) {
+      // Without it only the check after a crash is skipped; the records open on a full disk.
+      if (!isDiskFull(error)) throw error;
+    }
   };
 
   /** Opens the file and remembers why an open failed, for the requests that come after. */
@@ -645,21 +713,23 @@ export const createDataHost = <S extends object>({
       "SELECT 1 AS found FROM sqlite_schema WHERE type = 'table' AND name = 'data_tombstone'"
     ) === undefined
       ? []
-      : source
-          .all<
-            Omit<DestroyedRecord, "anonymized"> & { columns: string | null }
-          >(
-            `SELECT table_name AS "table", row_id AS id, at,
-                    json_extract(changes, '$.anonymized') AS columns FROM data_journal
-              WHERE op = 'purge' AND table_name <> 'data_journal' AND changes <> '{"sample":true}'
-                AND json_type(changes, '$.detached') IS NULL
-              ORDER BY seq`
-          )
-          .map(({ columns, ...record }) => ({
-            ...record,
-            anonymized:
-              columns === null ? null : (JSON.parse(columns) as string[]),
-          }));
+      : [
+          ...packedEntries(source.raw, { op: "purge" }),
+          ...source.all<StoredPurge>(
+            "SELECT table_name, row_id, at, changes FROM data_journal WHERE op = 'purge' ORDER BY seq"
+          ),
+        ].flatMap(({ table_name: table, row_id: id, at, changes }) => {
+          const { anonymized, detached, sample } = JSON.parse(changes) as {
+            anonymized?: string[];
+            detached?: unknown;
+            sample?: boolean;
+          };
+          return table === "data_journal" ||
+            sample === true ||
+            detached !== undefined
+            ? []
+            : [{ table, id, at, anonymized: anonymized ?? null }];
+        });
 
   /** Notes, before a restore replaces the data, what was destroyed in it. */
   const noteRestore = (destroyed: readonly DestroyedRecord[]): void => {
@@ -697,7 +767,7 @@ export const createDataHost = <S extends object>({
         return !known.has(key) && known.add(key);
       }),
     });
-    persist((current) => current.save());
+    persist((current) => current.save({ isAlwaysTaken: true }));
     rmSync(file(names.restoredMarker), { force: true });
   };
 
@@ -979,6 +1049,10 @@ export const createDataHost = <S extends object>({
         return db === null ? [] : safeNames(referencesOf(db));
       case "manifest":
         return manifest();
+      case "capacity":
+        return db === null || vault === null
+          ? null
+          : capacityOf(db, vault.capacity(), now());
       case "close":
         close();
         return true;
@@ -1045,7 +1119,10 @@ export const createDataHost = <S extends object>({
         result = handle(request);
       } finally {
         // What a failed op had committed before it failed stays, as in a plain file.
-        persist((current) => current.save());
+        // The file is opened, and room is made in it, though it is full.
+        const isAlwaysTaken =
+          request.type !== "op" || takenWhenFull.includes(request.channel);
+        persist((current) => current.save({ isAlwaysTaken }));
       }
       // An op answers at once; a promise cannot cross the port (it would end the process) and
       // its rejection must not either. Main logs the INTERNAL answer's details.
@@ -1099,7 +1176,12 @@ export const createDataHost = <S extends object>({
       try {
         persist((current) => {
           // What an engine wrote after its answer (a step it awaited).
-          current.save();
+          current.save({ isAlwaysTaken: true });
+          packJournal(current.raw, current.transaction, {
+            before: new Date(now() - JOURNAL_ROWS_MS).toISOString(),
+            limit: PACKS_PER_REST,
+          });
+          current.save({ isAlwaysTaken: true });
           current.compact();
         });
       } catch {

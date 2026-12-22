@@ -29,8 +29,11 @@ import {
   purgeRecord,
   type DataContext,
 } from "../../lib/sqlite";
-import { readCopy } from "../../lib/node/encrypted-file";
-import { vaultFolders, type VaultFolders } from "../support/encrypted-fixture";
+import {
+  vaultFolders,
+  writtenIn,
+  type VaultFolders,
+} from "../support/encrypted-fixture";
 
 /** Fails the next opening of a path that ends so, as a full disk would. */
 const { faults } = vi.hoisted(() => ({ faults: { open: "" } }));
@@ -255,9 +258,7 @@ describe("destroying a record in a data file", () => {
   };
   test("should leave no word of them in the copy's pages, the index, the journal or its reasons", () => {
     const { op, tell } = opened();
-    // The sealed image itself: opening it as a database would write its pages anew.
-    const image = () =>
-      Buffer.from(readCopy(folders.path, dataKey).image).toString("utf8");
+    const image = () => writtenIn(folders.path, dataKey).toString("utf8");
     const ids: string[] = [];
     // Small index pages, merged often: SQLite's pages split, and copies stay in their free space.
     op("small-pages");
@@ -289,7 +290,7 @@ describe("destroying a record in a data file", () => {
       op("small-pages");
       const gone = op<string[]>("churn", seed);
       op("purge", [op("add", { name: "A", phone: "1" })]);
-      const bytes = Buffer.from(readCopy(folders.path, dataKey).image);
+      const bytes = writtenIn(folders.path, dataKey);
       left.push(...gone.filter((word) => bytes.includes(word)));
       host.close();
       rmSync(folders.dataDirectory, { recursive: true });

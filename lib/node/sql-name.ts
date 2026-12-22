@@ -4,3 +4,7 @@ export const sqlName = (name: string): string => {
     throw new TypeError(`"${name}" is not a plain SQL table name`);
   return name;
 };
+
+/** Any name SQLite holds, as SQL writes it. */
+export const quoteName = (name: string): string =>
+  `"${name.replaceAll('"', '""')}"`;

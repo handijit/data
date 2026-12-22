@@ -112,7 +112,8 @@ export const notSampleSql = (table: string, idColumn = "id"): string => {
  * kept starts again only when nothing but the sample was inserted after its mark; else it counts
  * on, so a number a real record took is never given again.
  */
-const restartingSeries = (db: SqlConnection): Set<string> => {
+const restartingSeries = (context: DataContext): Set<string> => {
+  const { db } = context;
   const restart = new Set<string>();
   const marks = db
     .prepare("SELECT row_id, created_at FROM data_sample WHERE table_name = ?")
@@ -122,16 +123,10 @@ const restartingSeries = (db: SqlConnection): Set<string> => {
       .prepare("SELECT value FROM data_sequence WHERE key = ?")
       .get(key) as { value: number } | undefined;
     if (series === undefined) continue;
-    const kept = (
-      db
-        .prepare(
-          "SELECT changes FROM data_journal WHERE table_name = ? AND row_id = ? AND op = 'event' ORDER BY seq DESC"
-        )
-        .all(SERIES, key) as { changes: string }[]
-    )
-      .map(
-        (row) => JSON.parse(row.changes) as { event?: unknown; value?: unknown }
-      )
+    const kept = context.journal
+      .read({ table: SERIES, rowId: key, limit: Number.MAX_SAFE_INTEGER })
+      .toReversed()
+      .map((entry) => entry.changes)
       .find((facts) => facts.event === SERIES_EVENT);
     if (kept !== undefined) {
       if (kept.value === series.value) restart.add(key);
@@ -169,7 +164,7 @@ export const removeSampleData = (
     db.exec("PRAGMA defer_foreign_keys = ON");
     for (const table of bookkeepingTables())
       db.prepare("DELETE FROM data_sample WHERE table_name = ?").run(table);
-    const restart = restartingSeries(db);
+    const restart = restartingSeries(context);
     const marked = (
       db.prepare("SELECT DISTINCT table_name FROM data_sample").all() as {
         table_name: string;

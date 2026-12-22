@@ -18,8 +18,7 @@ import {
   seedSampleData,
 } from "../../lib/sqlite";
 import type { DataContext, SqlConnection } from "../../lib/sqlite";
-import { entryHash } from "../../lib/sqlite/journal";
-import type { StoredEntry } from "../../lib/sqlite/journal";
+import { entryHash, type StoredEntry } from "../../lib/sqlite/journal-entry";
 import { ITEM, MOVE, openShop, START } from "../support/sqlite-fixtures";
 import type { Rec } from "../support/sqlite-fixtures";
 

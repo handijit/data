@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import { canonicalJson } from "../../lib/index";
 import { createJournal, GENESIS_HASH, sha256Hex } from "../../lib/sqlite";
 import { jsonValue } from "../../lib/sqlite/journal";
-import type { StoredEntry } from "../../lib/sqlite/journal";
+import type { StoredEntry } from "../../lib/sqlite/journal-entry";
 import { openDb } from "../support/sqlite-fixtures";
 
 const NODE = "0190f5a4-1234-7000-8000-000000000001";

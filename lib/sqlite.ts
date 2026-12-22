@@ -56,14 +56,17 @@ import {
 import { sha256Hex } from "./sqlite/hash";
 import { createImportProfiles } from "./sqlite/import-profiles";
 import type { ImportProfile, ImportProfiles } from "./sqlite/import-profiles";
-import { createJournal, GENESIS_HASH } from "./sqlite/journal";
+import { createJournal } from "./sqlite/journal";
+import { GENESIS_HASH } from "./sqlite/journal-entry";
+import { packedEntries, packJournal } from "./sqlite/journal-pack";
 import type {
   Journal,
   JournalEntry,
   JournalInput,
-  JournalOp,
   JournalVerification,
 } from "./sqlite/journal";
+import type { JournalOp } from "./sqlite/journal-entry";
+import type { PackedQuery } from "./sqlite/journal-pack";
 import { applyKeyedRows, undoKeyedEntry } from "./sqlite/keyed-import";
 import type {
   KeyedImportOptions,
@@ -173,6 +176,8 @@ export {
   exportDataArchive,
   fixedId,
   GENESIS_HASH,
+  packedEntries,
+  packJournal,
   hasTable,
   identifier,
   importLegacyJournal,
@@ -236,6 +241,7 @@ export type {
   JournalEntry,
   JournalInput,
   JournalOp,
+  PackedQuery,
   JournalVerification,
   KeyedImportOptions,
   KeyedImportReport,

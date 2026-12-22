@@ -81,9 +81,24 @@ type DataRequest =
   | {
       type: "manifest";
     }
+  /** How full an encrypted file is (`DataCapacity`); null for a plain one, which has no limit. */
+  | {
+      type: "capacity";
+    }
   | {
       type: "close";
     };
+/**
+ * How full an encrypted data file is: such a file is whole in memory, so it has a largest size.
+ * An operation that would grow it further is refused (`DATA_TOO_LARGE`); opening, reading, exporting,
+ * destroying and the host's `takenWhenFull` go on.
+ */
+type DataCapacity = {
+  bytes: number;
+  maxBytes: number;
+  /** At the pace of the last 90 days; null: too little written to tell. */
+  monthsLeft: number | null;
+};
 /**
  * A failure as the data process answers it: the sentence and code, and for a `ServiceError`
  * (a package's refusal) its class name, fields and details, so main rebuilds it whole.
@@ -169,6 +184,7 @@ export type {
   DataFailure,
   DataHostApi,
   DataKey,
+  DataCapacity,
   DataManifest,
   DataMessage,
   DataReply,

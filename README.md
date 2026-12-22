@@ -74,8 +74,8 @@ bridge that carries a package's errors across Electron IPC with their codes.
 | Entry                        | Runs in                              | Needs                                     |
 | ---------------------------- | ------------------------------------ | ----------------------------------------- |
 | `@handijitcom/data`          | anywhere                             | `@handijitcom/tr`, `@handijitcom/decimal` |
-| `@handijitcom/data/node`     | Node, the data process               | the pure entry, `/sheet`                  |
-| `@handijitcom/data/sqlite`   | Node, the data process               | the pure entry, `/sheet`                  |
+| `@handijitcom/data/node`     | 44.7 kB                              | 45.5 kB                                   |
+| `@handijitcom/data/sqlite`   | 42.9 kB                              | 43.7 kB                                   |
 | `@handijitcom/data/sheet`    | Node, the data process               | the pure entry                            |
 | `@handijitcom/data/electron` | main, the utility process, a preload | the pure entry                            |
 
@@ -256,6 +256,7 @@ codec by name, `@handijitcom/tr` and `node:crypto`.
 | `createImportProfiles(context)`                                                                                | `save`, `update`, `remove`, `get`, `list(kind)`, `setWatchedFolder(id, folder)`, `watched()`: saved import formats in `data_import_profile` (synced, soft-deleted, unique name per kind; the watched folder local).                                                                                                                                                                                                                                                                                                                                                                    |
 | `applyKeyedRows(store, { key, rows, existing?, missing?, apply })`, `undoKeyedEntry(store, entry)`             | Update by key: each row finds the live record by its key column(s) and updates what differs or adds one; empty, repeated and ambiguous keys are errors; the report and undo steps fit the import pipeline.                                                                                                                                                                                                                                                                                                                                                                             |
 | `createJournal(db, …)`, `GENESIS_HASH`, `sha256Hex`                                                            | The journal on its own: `append`, `event`, `read`, `changedRows`, `lastSeq`, `verify`, `redact`. A context has one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `packJournal(db, transaction, { before, limit })`, `packedEntries(db, query?)`                                 | Entries before an instant into compressed blocks (an encrypted host does it at rest), and the packed ones back as they were, for a question the journal's own `read` does not answer. A chain that does not verify is not packed.                                                                                                                                                                                                                                                                                                                                                      |
 | `createSequences(context)`                                                                                     | `next(key, { prefix?, width?, node? })`, `peek`, `ensureAtLeast`, `format`: gapless series in the caller's transaction.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `createTree(db, { table, parentColumn?, idColumn?, liveOnly? })`                                               | `ancestors`, `descendants`, `path`, `depth`, `wouldCycle`, `assertParent` (`TREE_CYCLE`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `initCompany`, `readCompany`, `updateCompany`, `createCompanyStore`                                            | The file's `data_company` row.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -272,7 +273,7 @@ codec by name, `@handijitcom/tr` and `node:crypto`.
 
 Types: `SqlConnection`, `SqlStatement`, `SqlValue`, `Transaction`, `DataContext`,
 `DataContextOptions`, `WriteEvent`, `Store`, `ListOptions`, `DeletedFilter`, `WriteOptions`,
-`Journal`, `JournalEntry`, `JournalInput`, `JournalOp`, `JournalVerification`,
+`Journal`, `JournalEntry`, `JournalInput`, `JournalOp`, `JournalVerification`, `PackedQuery`,
 `ModuleMigration`, `ModuleStep`, `ModuleAdoption`, `Sequences`, `SequenceFormat`,
 `SequenceNumber`, `Tree`, `TreeOptions`, `CompanyRow`, `CompanyInput`, `NodeRecord`,
 `NodeOrigin`, `SampleSeeder`, `MergeRecordsOptions`, `MergeReference`,
@@ -906,9 +907,8 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
   - A new copy is written instead of a journal record for what a session does not record (a schema
     change, a table without a primary key, a `NULL` key), for a request of more than 100,000 rows or
     256 MB, once the journal passes 256 MB (16 MB and a tenth of the database at rest), and after a
-    `purge` entry in `data_journal`. After a `purge` the search indexes are merged and every page is
-    written anew (`VACUUM`) first, so the destroyed values are in no file. Tables whose rowid
-    something keeps need a primary key: `VACUUM` may renumber the others.
+    `purge` entry in `data_journal`. After a `purge` the search indexes are merged first; a copy holds
+    rows, not pages, so the destroyed values are in no file.
   - `writeCopy()` in the engine's context does the same on demand, outside a transaction, and has
     reached the disk when it returns: call it when a disposal ends (`afterPurge`).
   - The copy and the journal are replaced by renames of whole, synced files, and a copy names the one
@@ -925,9 +925,18 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
   - A sort never spills to a temporary file. What the operating system itself writes of the
     process's memory (swap, hibernation) is outside the package's reach.
   - `OUT_OF_MEMORY`: the computer's memory did not suffice; nothing is lost.
-  - Memory: the database's size plus about a fifth, and for a second or two about 2.5 to 3 times the
-    size while it opens or a copy is written. The largest database is 1,900 MB; growth past it is
-    refused with `DATA_TOO_LARGE`. `queryCompanies`, `attachCompanies` and a restore's `upgrade` do
+  - A copy is written and read in parts of 32 MB, so neither needs the whole database a second time in
+    memory (see [Performance](#performance)). The indexes are not in the copy; opening makes them.
+    A file or a backup of an earlier version opens; an earlier version refuses one of 2.17
+    (`SCHEMA_TOO_NEW`) and leaves it as it is.
+  - The largest database is 1,900 MB; an operation that grows it further is refused with
+    `DATA_TOO_LARGE`, while opening, reading, exporting, destroying and the channels of `takenWhenFull`
+    go on. `{ type: "capacity" }` answers `DataCapacity` (`bytes`, `maxBytes`,
+    `monthsLeft` at the pace of the last 90 days; null for a plain file): warn before it is full.
+  - Journal entries older than 90 days are packed at rest (`packJournal`) into compressed blocks of
+    1,000 (`data_journal_pack`, a table only such a file has). `journal.read`, `changedRows`, `verify`
+    and `redact` go through them; a statement over `data_journal` sees the last 90 days only. A break
+    in the chain is then named by its block's first entry. A plain file's journal stays rows. `queryCompanies`, `attachCompanies` and a restore's `upgrade` do
     not read encrypted files.
 - **Backups**: one zip (`manifest.json`, `veri.db`, `gorseller/…`), written as `.yaziliyor`
   and renamed once whole, in the backup folder and in the second folder alike. The manifest
@@ -1008,10 +1017,13 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
 | search: the first 50 of 100,000 records (FTS5)     | 8.0 ms   | 50 ms   |
 | writes: 20 devices × 25, 95th percentile per write | 2.8 ms   | 50 ms   |
 
-An encrypted file of 1.55 million records and as many change-journal entries (1.56 GB), in the
-Node of Electron 45.7: opened in 1.3 s, a save 4 ms (95th percentile 4.8 ms), a new copy in 1.5 s;
-1.9 GB of memory, 4.9 GB for a moment while a copy is written. Without the journal entries
-(0.75 GB): 0.7 s, 4 ms, 0.4 s; 0.9 GB and 2.4 GB.
+An encrypted file of a clinic's ten years: 210,000 visits with their appointments, charges and payments, 3.9 million
+journal entries (all but the last 90 days packed). The data process alone, its peak whatever the system swaps:
+
+| Database | Visits  | On the disk | Open  | Save, median / 95th | New copy | Memory at work | Peak   |
+| -------- | ------- | ----------- | ----- | ------------------- | -------- | -------------- | ------ |
+| 629 MB   | 70,000  | 420 MB      | 1.9 s | 3.9 / 4.1 ms        | 0.5 s    | 0.9 GB         | 1.2 GB |
+| 1,879 MB | 210,000 | 1,256 MB    | 5.6 s | 3.9 / 4.1 ms        | 1.7 s    | 2.5 GB         | 2.9 GB |
 
 Node 26.11.0 on an Apple M5 (macOS). The concurrent writes are a store insert and a series
 number in one transaction each, queued in front of one data process as a program's local
@@ -1023,8 +1035,8 @@ network devices are; every row and every number arrives, and the journal verifie
 | ---------------------------- | ------- | ------- |
 | `@handijitcom/data`          | 25.7 kB | 26 kB   |
 | `@handijitcom/data/sheet`    | 19.6 kB | 20.5 kB |
-| `@handijitcom/data/node`     | 36.4 kB | 37.5 kB |
-| `@handijitcom/data/sqlite`   | 38.5 kB | 38.8 kB |
+| `@handijitcom/data/node`     | 44.7 kB | 45.5 kB |
+| `@handijitcom/data/sqlite`   | 42.9 kB | 43.7 kB |
 | `@handijitcom/data/electron` | 3.5 kB  | 3.7 kB  |
 
 `npm run size` measures them, unminified with their comments. The pure entry has no side

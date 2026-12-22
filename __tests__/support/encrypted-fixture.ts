@@ -18,6 +18,7 @@ import {
   type DataHostOptions,
   type Migration,
 } from "../../lib/node";
+import { readCopy } from "../../lib/node/encrypted-file";
 
 /** A word every fixture row carries: no file on the disk may show it. */
 export const SECRET = "GizliDanisan";
@@ -113,6 +114,10 @@ export const createVaultHost = (
     now: () => Date.UTC(2026, 11, 22, 9),
     ...overrides,
   });
+
+/** What the sealed copy at `path` holds, opened but not read as a database. */
+export const writtenIn = (path: string, key: DataKey): Buffer =>
+  readCopy(path, key, (parts) => Buffer.concat([...parts])).database;
 
 export const vaultFolders = () => {
   const root = mkdtempSync(join(tmpdir(), "data-vault-"));
