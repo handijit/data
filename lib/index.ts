@@ -69,11 +69,13 @@ import {
   createImportFileStore,
   displayCell,
   wireCell,
+  wireRows,
 } from "./shared/import/import-files";
 import type {
   ImportFileStore,
   ImportFileStoreOptions,
   PickedFile,
+  WireRowsOptions,
 } from "./shared/import/import-files";
 import { createImportPipeline } from "./shared/import/import-pipeline";
 import type {
@@ -249,6 +251,7 @@ export {
   uniqueKey,
   uuidV7From,
   wireCell,
+  wireRows,
 };
 export type {
   AppliedProfile,
@@ -331,5 +334,6 @@ export type {
   UndoOutcome,
   UtcClockOptions,
   WireCell,
+  WireRowsOptions,
   WriteColumn,
 };

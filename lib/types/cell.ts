@@ -1,6 +1,9 @@
 /** A cell as a spreadsheet reader gives it; type inference beyond this is the importer's job. */
 type CellValue = string | number | boolean | Date | null;
-/** A cell as it crosses a process boundary: a date as its ISO day (`YYYY-MM-DD`). */
+/**
+ * A cell as it crosses a process boundary: a date as its ISO day (`YYYY-MM-DD`), or its moment
+ * where the reader asked for times (`wireRows`).
+ */
 type WireCell = string | number | boolean | null;
 /** One sheet of a read file: rectangular, `rows[0]` usually the header. */
 type Sheet = {

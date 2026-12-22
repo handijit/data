@@ -77,6 +77,7 @@ const PURE_EXPORTS = [
   "uniqueKey",
   "uuidV7From",
   "wireCell",
+  "wireRows",
 ] as const;
 
 const NODE_EXPORTS = [

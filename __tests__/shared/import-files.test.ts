@@ -5,8 +5,10 @@ import {
   createImportFileStore,
   displayCell,
   wireCell,
+  wireRows,
 } from "../../lib/index";
 import type { FixedWidthLayout, Sheet } from "../../lib/index";
+import { exportTables, readSpreadsheet } from "../../lib/sheet";
 
 describe("displayCell, wireCell", () => {
   test("should show a cell as a wizard's sample does", () => {
@@ -30,6 +32,106 @@ describe("displayCell, wireCell", () => {
     expect(wireCell("x")).toBe("x");
     expect(wireCell(null)).toBeNull();
     expect(wireCell(false)).toBe(false);
+  });
+});
+
+describe("wireRows", () => {
+  const at = (text: string): Date => new Date(`${text}Z`);
+
+  test("should give every date as its day while no time is asked for", () => {
+    const rows = [[at("2026-03-05T14:30:00"), at("2026-03-06T00:00:00"), "x"]];
+    expect(wireRows(rows)).toEqual([["2026-03-05", "2026-03-06", "x"]]);
+  });
+
+  test("should keep the times of a column of moments, midnight and the day's end too", () => {
+    expect(
+      wireRows(
+        [
+          ["Tarih", at("2026-03-01T00:00:00")],
+          [at("2026-03-05T00:00:00"), at("2026-03-02T00:00:00")],
+          [at("2026-03-05T23:59:59"), null],
+          [new Date(Number.NaN), 12.5],
+          [at("1899-12-31T00:00:00")],
+        ],
+        { withTime: true }
+      )
+    ).toEqual([
+      ["Tarih", "2026-03-01"],
+      ["2026-03-05T00:00:00", "2026-03-02"],
+      ["2026-03-05T23:59:59", null],
+      [null, 12.5],
+      ["1899-12-31T00:00:00"],
+    ]);
+  });
+
+  test("should give a time alone without a day, and a hair off as its second", () => {
+    expect(
+      wireRows(
+        [
+          [at("1899-12-30T14:30:00"), at("2026-03-05T14:29:59.999")],
+          [at("1899-12-30T00:00:00"), at("2026-03-05T23:59:59.999")],
+          [at("1899-12-30T23:59:59"), at("2026-03-05T08:00:00.001")],
+        ],
+        { withTime: true }
+      )
+    ).toEqual([
+      ["14:30:00", "2026-03-05T14:30:00"],
+      ["00:00:00", "2026-03-05T23:59:59"],
+      ["23:59:59", "2026-03-05T08:00:00"],
+    ]);
+  });
+
+  test.each(["Europe/Istanbul", "America/Los_Angeles", "Pacific/Auckland"])(
+    "should give the clock an xlsx shows, wherever the computer is (%s)",
+    (zone) => {
+      const before = process.env["TZ"];
+      process.env["TZ"] = zone;
+      try {
+        const moments = [
+          "2026-03-05T00:00:00",
+          "2026-03-05T14:30:15",
+          "2026-03-29T03:30:00",
+          "2026-12-31T23:59:59",
+        ];
+        const read = readSpreadsheet(
+          exportTables(
+            [
+              {
+                name: "HGS",
+                columns: [
+                  { header: "Geçiş", kind: "datetime" },
+                  { header: "Vade", kind: "date" },
+                ],
+                rows: moments.map((text) => [
+                  at(text),
+                  at(`${text.slice(0, 10)}T00:00:00`),
+                ]),
+              },
+            ],
+            "xlsx"
+          ),
+          "hgs.xlsx"
+        );
+        const rows = read.ok ? (read.sheets[0] as Sheet).rows.slice(1) : [];
+        expect(wireRows(rows, { withTime: true })).toEqual(
+          moments.map((text) => [text, text.slice(0, 10)])
+        );
+        expect(wireRows(rows)).toEqual(
+          moments.map((text) => [text.slice(0, 10), text.slice(0, 10)])
+        );
+      } finally {
+        if (before === undefined) delete process.env["TZ"];
+        else process.env["TZ"] = before;
+      }
+    }
+  );
+
+  test("should read no time in a column whose only odd cell is no date", () => {
+    expect(
+      wireRows([[new Date(Number.NaN)], [at("2026-03-05T00:00:00")]], {
+        withTime: true,
+      })
+    ).toEqual([[null], ["2026-03-05"]]);
   });
 });
 

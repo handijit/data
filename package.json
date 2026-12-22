@@ -1,6 +1,6 @@
 {
   "name": "@handijitcom/data",
-  "version": "2.13.0",
+  "version": "2.14.0",
   "description": "Local data for Han Dijit desktop programs: node:sqlite with forward-only program and module migrations, savepoints, integrity checks and recovery; the data contract's record store (UUIDv7 ids, common columns, optimistic lock, soft delete, local columns), table registry, hash-chained change journal, number series, tree helper, company and node records, sample data and three-way merge; a service bridge that keeps error codes across Electron IPC; a data-process host and utilityProcess client; one-file .zip backups with verified, atomic restore; an optional encrypted data file (AES-256-GCM) with a recovery code; a dependency-free xlsx, csv and zip codec; an import pipeline with dry-run and undo; Turkish-folded search and unique keys.",
   "author": "Ahmet ilhan <ahmetilhan.dev@gmail.com>",
   "license": "MIT",

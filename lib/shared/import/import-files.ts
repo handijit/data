@@ -29,6 +29,57 @@ export const wireCell = (cell: CellValue): WireCell =>
       : cell.toISOString().slice(0, 10)
     : cell;
 
+/** A time alone: a sheet counts it from the day its serials begin (1899-12-30). */
+const FIRST_DAY = Date.UTC(1899, 11, 31);
+const DAY_MS = 86_400_000;
+/**
+ * A date cell to its second: a sheet's fraction of a day is a hair off the time it stands for. The
+ * last second of a day stays in its day.
+ */
+const secondOf = (cell: Date): number => {
+  const time = cell.getTime();
+  const dayEnd = (Math.floor(time / DAY_MS) + 1) * DAY_MS;
+  return Math.min(Math.round(time / 1000) * 1000, dayEnd - 1000);
+};
+/** Whether a cell says a time: midnight alone says nothing, a day without one looks the same. */
+const hasTime = (cell: CellValue): boolean =>
+  cell instanceof Date && Math.abs(secondOf(cell) % DAY_MS) > 0;
+const wireMoment = (cell: CellValue): WireCell => {
+  if (!(cell instanceof Date) || Number.isNaN(cell.getTime()))
+    return wireCell(cell);
+  const moment = new Date(secondOf(cell)).toISOString().slice(0, 19);
+  return secondOf(cell) < FIRST_DAY ? moment.slice(11) : moment;
+};
+
+/** Options of `wireRows`. */
+type WireRowsOptions = {
+  /** Whether a column of moments keeps its times. Default false: every date is its day. */
+  withTime?: boolean;
+};
+
+/**
+ * A sheet's rows as they cross to the data process, each cell by `wireCell`. With `withTime` a
+ * column that has a time in any of its cells keeps it in all of them, midnight too, as the wall
+ * clock the file shows (`2026-03-05T14:30:00`), and a column of times alone gives `14:30:00`; a
+ * column of days stays days. Ask for it only where the importer reads such a text.
+ */
+export const wireRows = (
+  rows: readonly (readonly CellValue[])[],
+  { withTime = false }: WireRowsOptions = {}
+): WireCell[][] => {
+  const timed = new Set<number>();
+  if (withTime)
+    for (const row of rows)
+      row.forEach((cell, column) => {
+        if (hasTime(cell)) timed.add(column);
+      });
+  return rows.map((row) =>
+    row.map((cell, column) =>
+      timed.has(column) ? wireMoment(cell) : wireCell(cell)
+    )
+  );
+};
+
 /** Options of `createImportFileStore`. */
 type ImportFileStoreOptions = {
   /** How many picked files stay in memory; the oldest goes first. Default 3. */
@@ -51,7 +102,8 @@ type ImportFileStore = {
   rows: (
     token: string,
     sheetIndex: number,
-    headerRow: number
+    headerRow: number,
+    options?: WireRowsOptions
   ) => { fileName: string; rows: WireCell[][] } | null;
   /** Forgets a file (after its commit). */
   drop: (token: string) => void;
@@ -95,13 +147,13 @@ export const createImportFileStore = ({
         })),
       };
     },
-    rows: (token, sheetIndex, headerRow) => {
+    rows: (token, sheetIndex, headerRow, options) => {
       const file = files.get(token);
       const sheet = file?.sheets[sheetIndex];
       if (file === undefined || sheet === undefined) return null;
       return {
         fileName: file.fileName,
-        rows: sheet.rows.slice(headerRow + 1).map((row) => row.map(wireCell)),
+        rows: wireRows(sheet.rows.slice(headerRow + 1), options),
       };
     },
     drop: (token) => {
@@ -110,4 +162,9 @@ export const createImportFileStore = ({
   };
 };
 
-export type { ImportFileStore, ImportFileStoreOptions, PickedFile };
+export type {
+  ImportFileStore,
+  ImportFileStoreOptions,
+  PickedFile,
+  WireRowsOptions,
+};

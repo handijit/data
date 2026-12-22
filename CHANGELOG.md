@@ -6,6 +6,15 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-12-22
+
+### Added
+
+- `wireRows(rows, { withTime })`, and the same option on the import file store's `rows`: a column of
+  real date-time cells keeps its times (`2026-03-05T14:30:00`, midnight and the day's end too), a
+  column of times alone gives `14:30:00`. `wireCell` cut every date cell to its day, so a toll
+  file's hours were lost. Nothing changes where the times are not asked for.
+
 ## [2.13.0] - 2026-12-22
 
 ### Added
