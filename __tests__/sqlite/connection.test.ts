@@ -70,6 +70,21 @@ describe("savepointTransaction", () => {
     expect(values(db)).toEqual([]);
   });
 
+  test("should undo work whose end is refused, and leave no transaction open", () => {
+    const db = table();
+    db.exec(
+      "CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (id INTEGER REFERENCES parent DEFERRABLE INITIALLY DEFERRED)"
+    );
+    const transaction = savepointTransaction(db);
+    expect(() =>
+      transaction(() =>
+        transaction(() => db.exec("INSERT INTO child VALUES (1)"))
+      )
+    ).toThrow(/FOREIGN KEY constraint failed/);
+    expect(db.isTransaction).toBe(false);
+    expect(db.prepare("SELECT id FROM child").all()).toEqual([]);
+  });
+
   test("should rethrow the work's error when undoing fails too", () => {
     const executed: string[] = [];
     const db: SqlConnection = {

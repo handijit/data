@@ -6,6 +6,14 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.15.1] - 2026-12-22
+
+### Fixed
+
+- A transaction whose end is refused (a deferred foreign key, as when the sample data goes while a
+  record of the user's own leans on it) is undone. It was left open: the refused work stayed visible,
+  and everything written after it was lost when the program closed.
+
 ## [2.15.0] - 2026-12-22
 
 ### Added

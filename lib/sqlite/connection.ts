@@ -31,7 +31,9 @@ const SAVEPOINT = /^[a-z][a-z0-9_]{0,39}$/;
  * outermost savepoint) and inside a transaction the host already opened. One name serves every
  * level: SQLite releases and rolls back to the most recent savepoint of a name. On a throw the
  * work is undone and the work's error is rethrown, even when SQLite already rolled back by
- * itself (a full disk) and undoing again fails.
+ * itself (a full disk) and undoing again fails. A release that fails (a deferred foreign key is
+ * checked there) undoes the work too: SQLite would leave the transaction open, and every write
+ * after it would wait in it, unsaved.
  */
 export const savepointTransaction = (
   db: SqlConnection,
@@ -43,9 +45,10 @@ export const savepointTransaction = (
     );
   return <T>(work: () => T): T => {
     db.exec(`SAVEPOINT ${name}`);
-    let result: T;
     try {
-      result = work();
+      const result = work();
+      db.exec(`RELEASE ${name}`);
+      return result;
     } catch (error) {
       try {
         db.exec(`ROLLBACK TO ${name}; RELEASE ${name}`);
@@ -54,8 +57,6 @@ export const savepointTransaction = (
       }
       throw error;
     }
-    db.exec(`RELEASE ${name}`);
-    return result;
   };
 };
 
