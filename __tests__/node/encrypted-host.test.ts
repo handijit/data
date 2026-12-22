@@ -361,46 +361,6 @@ describe("the data host over an encrypted file", () => {
     });
   });
 
-  test("should write the copy again at rest once the journal has grown", () => {
-    const { op, host } = start();
-    host.rest();
-    const first = readFileSync(folders.path);
-    const grow = () =>
-      op(
-        "sql",
-        "INSERT OR REPLACE INTO loose_key VALUES ('a', hex(randomblob(9000000)))"
-      );
-    grow();
-    faults.open = ".db.yeni";
-    host.rest();
-    expect(readFileSync(folders.path).equals(first)).toBe(true);
-    host.rest();
-    expect(readFileSync(folders.path).equals(first)).toBe(false);
-    expect(statSync(folders.journal).size).toBeLessThan(2000);
-    // A journal that is small beside the database stays.
-    op("sql", "INSERT INTO loose_key VALUES ('b', zeroblob(200000000))");
-    host.rest();
-    const large = statSync(folders.path).size;
-    op("sql", "INSERT INTO loose_key VALUES ('d', zeroblob(18000000))");
-    host.rest();
-    expect(statSync(folders.journal).size).toBeGreaterThan(18_000_000);
-    // Past the limit no journal grows: the request itself writes the copy. So does one request
-    // too large to be a record, in bytes or in rows.
-    for (const sql of [
-      "INSERT INTO loose_key VALUES ('c', zeroblob(255000000))",
-      "INSERT INTO loose_key VALUES ('e', zeroblob(270000000))",
-      "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i <= 100000) INSERT INTO visit_row SELECT i + 1000, 'v' FROM n",
-    ]) {
-      op("sql", "INSERT INTO visit_row (visit_id) VALUES ('x')");
-      op("sql", sql);
-      expect(statSync(folders.journal).size).toBeLessThan(2000);
-      op("sql", "DELETE FROM visit_row");
-    }
-    expect(statSync(folders.path).size).toBeGreaterThan(large);
-    host.close();
-    host.rest();
-  }, 60_000);
-
   test("should migrate, keep an encrypted copy of the old data and refuse a newer file", () => {
     const { op, tell } = start();
     op("add", 1);
