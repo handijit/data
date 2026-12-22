@@ -240,8 +240,8 @@ An [encrypted data file](#an-encrypted-data-file) adds:
 
 ### SQLite contract layer (`@handijitcom/data/sqlite`)
 
-Every function takes the program's own connection (a node:sqlite `DatabaseSync`, or the `raw`
-of `openDatabase`) or a data context made from it; the entry imports the pure entry and the
+Every function takes the program's own connection (a node:sqlite `DatabaseSync`, or the `raw` or
+`connection` of `openDatabase`; `connection` prepares a statement once and reuses it) or a data context made from it; the entry imports the pure entry and the
 codec by name, `@handijitcom/tr` and `node:crypto`.
 
 | Name                                                                                                           | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -635,7 +635,7 @@ migrateModule(db.raw, {
 });
 
 // In the engine: one context per open file.
-const context = createDataContext(db.raw, {
+const context = createDataContext(db.connection, {
   transaction: db.transaction,
   actor: () => currentUserId, // an access user id, or null
   beforeWrite: (event) => periodLock.check(event), // throw to refuse

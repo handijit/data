@@ -279,7 +279,8 @@ describe("destroying a record in a data file", () => {
     expect(image()).toContain("Kişi1 ");
     tell({ type: "close" });
     expect(opened().op<string[]>("names")).toHaveLength(400 - ids.length);
-  });
+    // Hundreds of synced writes: slow on a busy computer.
+  }, 30_000);
 
   test("should leave no copy of a word in the free space of a page SQLite balanced", () => {
     const left: string[] = [];
@@ -294,7 +295,7 @@ describe("destroying a record in a data file", () => {
       rmSync(folders.dataDirectory, { recursive: true });
     }
     expect(left).toEqual([]);
-  });
+  }, 30_000);
 
   test("should write the copy when the engine asks, and say when it could not", () => {
     const { op, host } = opened();

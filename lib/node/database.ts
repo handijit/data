@@ -6,6 +6,11 @@ import {
 } from "node:sqlite";
 
 import { SchemaTooNewError } from "@handijitcom/data";
+import type {
+  SqlConnection,
+  SqlStatement,
+  SqlValue,
+} from "@handijitcom/data/sqlite";
 
 /** One forward-only schema step. `version` starts at 1 and grows by one per step. */
 type Migration = {
@@ -18,6 +23,11 @@ type Migration = {
 type Database = {
   /** The raw connection, for the few places that need a statement the helpers do not cover. */
   readonly raw: DatabaseSync;
+  /**
+   * The connection for a data context (`createDataContext`) and the packages' services: every
+   * text is prepared once and reused, the most lately used ones kept.
+   */
+  readonly connection: SqlConnection;
   readonly path: string;
   /** Prepared once per SQL text and reused: preparing is the costly part of a small query. */
   prepare: (sql: string) => StatementSync;
@@ -68,16 +78,55 @@ const PRAGMAS = [
   "PRAGMA mmap_size = 0",
 ];
 
+/** How many statements stay prepared: a list's `IN (…)` makes a new text for every length. */
+const MAX_STATEMENTS = 500;
+
+/** Prepared once per key; past the limit the one unused the longest goes. */
+const createStatementCache = () => {
+  const kept = new Map<string, StatementSync>();
+  return {
+    take: (key: string, prepare: () => StatementSync): StatementSync => {
+      const statement = kept.get(key) ?? prepare();
+      kept.delete(key);
+      kept.set(key, statement);
+      if (kept.size > MAX_STATEMENTS)
+        kept.delete(kept.keys().next().value as string);
+      return statement;
+    },
+    clear: () => {
+      kept.clear();
+    },
+  };
+};
+
 /** The helpers over a raw connection. */
 export const wrap = (raw: DatabaseSync, path: string): Database => {
-  const cache = new Map<string, StatementSync>();
-  const prepare = (sql: string): StatementSync => {
-    let statement = cache.get(sql);
-    if (statement === undefined) {
-      statement = raw.prepare(sql);
-      cache.set(sql, statement);
-    }
-    return statement;
+  const cache = createStatementCache();
+  const prepare = (sql: string): StatementSync =>
+    cache.take(sql, () => raw.prepare(sql));
+
+  // Its statements are shared by whoever writes the same text: one that asks for big integers
+  // gets a statement of its own kind, so the others go on reading numbers.
+  const shared = createStatementCache();
+  const connection: SqlConnection = {
+    exec: (sql) => {
+      raw.exec(sql);
+    },
+    prepare: (sql) => {
+      let statement = shared.take(sql, () => raw.prepare(sql));
+      return {
+        run: (...params: SqlValue[]) => statement.run(...params),
+        get: (...params: SqlValue[]) => statement.get(...params),
+        all: (...params: SqlValue[]) => statement.all(...params),
+        setReadBigInts: (isOn: boolean) => {
+          statement = shared.take(isOn ? `big ${sql}` : sql, () => {
+            const own = raw.prepare(sql);
+            own.setReadBigInts(isOn);
+            return own;
+          });
+        },
+      } as SqlStatement;
+    },
   };
 
   let depth = 0;
@@ -114,6 +163,7 @@ export const wrap = (raw: DatabaseSync, path: string): Database => {
 
   return {
     raw,
+    connection,
     path,
     prepare,
     all: <T>(sql: string, ...params: SQLInputValue[]) =>
@@ -139,6 +189,7 @@ export const wrap = (raw: DatabaseSync, path: string): Database => {
     transaction,
     close: () => {
       cache.clear();
+      shared.clear();
       if (raw.isOpen) raw.close();
     },
   };

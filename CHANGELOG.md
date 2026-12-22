@@ -6,6 +6,14 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-12-22
+
+### Added
+
+- `Database.connection`: the connection for a data context and the packages' services, every statement
+  prepared once and reused (the 500 used last). Over `raw` each query prepared its text again, which was
+  nearly half of a bulk change's time.
+
 ## [2.12.0] - 2026-12-22
 
 ### Added

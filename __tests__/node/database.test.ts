@@ -37,6 +37,62 @@ describe("openDatabase", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  describe("connection", () => {
+    const open = () => {
+      const db = openDatabase({
+        path: join(root, "c.db"),
+        migrations: [table("t", 1)],
+      });
+      return { db, prepared: vi.spyOn(db.raw, "prepare") };
+    };
+
+    test("prepares a text once, for everyone who writes it", () => {
+      const { db, prepared } = open();
+      const { connection } = db;
+      connection.exec("CREATE TABLE u (a INTEGER)");
+      const insert = "INSERT INTO t (v) VALUES (?)";
+      expect(connection.prepare(insert).run("a").changes).toBe(1);
+      connection.prepare(insert).run("b");
+      const read = "SELECT v FROM t ORDER BY id";
+      expect(connection.prepare(read).get()).toEqual({ v: "a" });
+      expect(connection.prepare(read).all()).toHaveLength(2);
+      expect(prepared).toHaveBeenCalledTimes(2);
+      db.close();
+      expect(() => connection.prepare(read)).toThrow();
+    });
+
+    test("a reader of big integers does not change what the others read", () => {
+      const { db, prepared } = open();
+      const sql = "SELECT 1 AS one";
+      type Tuned = { setReadBigInts: (isOn: boolean) => void };
+      const plain = db.connection.prepare(sql);
+      const big = db.connection.prepare(sql);
+      (big as unknown as Tuned).setReadBigInts(true);
+      expect(big.get()).toEqual({ one: 1n });
+      expect(plain.get()).toEqual({ one: 1 });
+      expect(db.connection.prepare(sql).get()).toEqual({ one: 1 });
+      (big as unknown as Tuned).setReadBigInts(false);
+      expect(big.get()).toEqual({ one: 1 });
+      expect(prepared).toHaveBeenCalledTimes(2);
+      db.close();
+    });
+
+    test("keeps the 500 used last", () => {
+      const { db, prepared } = open();
+      const ask = (n: number) =>
+        db.connection.prepare(`SELECT ${String(n)} AS n`).get();
+      for (let n = 0; n < 500; n += 1) ask(n);
+      ask(0);
+      ask(500);
+      expect(prepared).toHaveBeenCalledTimes(501);
+      ask(0);
+      expect(prepared).toHaveBeenCalledTimes(501);
+      ask(1);
+      expect(prepared).toHaveBeenCalledTimes(502);
+      db.close();
+    });
+  });
+
   test("creates the file in WAL mode and runs each migration, moving user_version", () => {
     const path = join(root, "a.db");
     const db = openDatabase({
