@@ -2,6 +2,7 @@ import {
   access,
   copyFile,
   mkdir,
+  open as openFile,
   readdir,
   readFile,
   rename,
@@ -14,6 +15,7 @@ import { basename, join } from "node:path";
 
 import { BackupError, DATA_TEXTS, DataError } from "@handijitcom/data";
 import type {
+  AttachmentRef,
   BackupErrorCode,
   DataKey,
   DataManifest,
@@ -22,11 +24,13 @@ import type {
   DataTexts,
   RecoveryEnvelope,
 } from "@handijitcom/data";
+import { ZIP } from "@handijitcom/data/sheet";
 import type { ZipEntry } from "@handijitcom/data/sheet";
 
 import {
   ArchiveTooLargeError,
   extractArchiveEntry,
+  isSystemError,
   readArchiveEntries,
   readArchiveEntry,
   writeArchive,
@@ -55,6 +59,11 @@ type BackupEntry = {
   kind: BackupKind;
   size: number;
   createdAt: number;
+  /**
+   * Only of a backup just taken: the files the data refers to that did not get in, by the name the
+   * user knows. Absent when the backup is whole.
+   */
+  missing?: readonly string[];
 };
 
 /** The backup settings a program keeps (in its settings store). */
@@ -67,6 +76,8 @@ type BackupSettings = {
   lastAutoAt: number | null;
   /** Why the last copy to the second folder failed; null after a copy that worked. */
   extraFolderError: string | null;
+  /** The files the last backup in the backup folder lacks (`BackupEntry.missing`); none: empty. */
+  missing?: readonly string[];
 };
 
 /** What a backup's manifest says: the data's manifest and where the backup came from. */
@@ -79,6 +90,8 @@ type BackupManifest<S extends object = Record<string, unknown>> =
     /** The kind's word in the file name (`otomatik`). */
     kind: string;
     attachments: string[];
+    /** The files that did not get in when it was taken, by the name the user knows. */
+    missingAttachments?: string[];
   };
 
 /** What the backup service needs of the data client. */
@@ -98,7 +111,10 @@ type BackupServiceOptions<S extends object> = {
     get: () => BackupSettings;
     set: (patch: Partial<BackupSettings>) => Promise<unknown>;
   };
-  /** Attachment files (product photos) that go into the backup beside the database. */
+  /**
+   * Attachment files (photos, documents) that go into the backup beside the database. Without it
+   * the files the data refers to are named as missing from every backup.
+   */
   attachments?: {
     directory: string;
     /** Their folder in the archive. Default `gorseller/`. */
@@ -143,6 +159,11 @@ type BackupService<S extends object> = {
   /** The backups in the backup folder, newest first. */
   list: () => Promise<BackupEntry[]>;
   /**
+   * The newest backups that would restore, read whole one by one, in the backup folder and in the
+   * second one (a copy is named once): what to offer in place of a damaged file. Default 5.
+   */
+  listSound: (limit?: number) => Promise<BackupEntry[]>;
+  /**
    * Reads and checks a backup file; throws a `BackupError` with a sentence for the user:
    * `RECOVERY_CODE_NEEDED` for an encrypted backup of another key, until `recoveryCode` opens it.
    */
@@ -157,6 +178,8 @@ type BackupService<S extends object> = {
      * `schemaVersion` is at most 21 (`legacyUpTo`). `restore` brings it up through `upgrade`.
      */
     legacy: boolean;
+    /** The files the data refers to that this backup does not hold, by the name the user knows. */
+    missing: readonly string[];
   }>;
   /**
    * Replaces the data with a backup. `verify` sees
@@ -210,6 +233,9 @@ type RestoreOptions<S extends object = Record<string, unknown>> = {
   /** The last 1.x schema version (`user_version`). Default 21. */
   legacyUpTo?: number;
 };
+
+const isSameList = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((item, index) => item === b[index]);
 
 const KINDS: readonly BackupKind[] = [
   "automatic",
@@ -462,6 +488,33 @@ export const createBackupService = <S extends object>({
     return run;
   };
 
+  /** What the snapshot refers to; a data process that names no references gives its names. */
+  const referencesOf = ({
+    attachments: names,
+    references,
+  }: DataSnapshot<S>): readonly AttachmentRef[] =>
+    references ?? names.map((name) => ({ name }));
+
+  /**
+   * An attachment's bytes as a backup carries them; null when it is not there, may not be read or,
+   * encrypted, does not open: one such part would make the whole backup unusable.
+   */
+  const readOwn = async (
+    name: string,
+    key: DataKey | undefined
+  ): Promise<Uint8Array | null> => {
+    if (attachments === undefined || !isSafe(name)) return null;
+    try {
+      const bytes = await readFile(join(attachments.directory, name));
+      if (key === undefined) return bytes;
+      if (!isSealed(bytes)) return sealFile(key, name, bytes);
+      openSealedFile(key, name, bytes);
+      return bytes;
+    } catch {
+      return null;
+    }
+  };
+
   const createNow = async (
     kind: BackupKind,
     targetPath?: string
@@ -481,25 +534,22 @@ export const createBackupService = <S extends object>({
         { name: databaseName, path: temporary, stored: key !== undefined },
       ];
       const present: string[] = [];
-      if (attachments !== undefined) {
-        for (const name of snapshot.attachments) {
-          if (!isSafe(name)) continue;
-          let bytes: Uint8Array;
-          try {
-            bytes = await readFile(join(attachments.directory, name));
-          } catch {
-            // A missing attachment is not worth losing a backup over.
-            continue;
-          }
-          if (key !== undefined && !isSealed(bytes))
-            bytes = sealFile(key, name, bytes);
-          files.push({
-            name: `${prefix}${name}`,
-            data: bytes,
-            stored: key !== undefined,
-          });
-          present.push(name);
+      const missing: string[] = [];
+      for (const { name, label = name, isDerived = false } of referencesOf(
+        snapshot
+      )) {
+        // A missing attachment is not worth losing a backup over, but the backup says so.
+        const bytes = await readOwn(name, key);
+        if (bytes === null) {
+          if (!isDerived) missing.push(label);
+          continue;
         }
+        files.push({
+          name: `${prefix}${name}`,
+          data: bytes,
+          stored: key !== undefined,
+        });
+        present.push(name);
       }
       const origin = {
         program: program.slug,
@@ -512,6 +562,7 @@ export const createBackupService = <S extends object>({
         ...snapshot.manifest,
         ...origin,
         [listKey]: present,
+        ...(missing.length === 0 ? {} : { missingAttachments: missing }),
       };
       const encode = (value: object): Uint8Array =>
         new TextEncoder().encode(JSON.stringify(value, null, 2));
@@ -539,8 +590,11 @@ export const createBackupService = <S extends object>({
           : basename(targetPath);
       const path = targetPath ?? join(backupDirectory, fileName);
       await writeWhole(path, files, new Date(createdAt));
-      if (targetPath === undefined)
+      if (targetPath === undefined) {
         await copyToExtraFolder(path, fileName, kind);
+        if (!isSameList(settings.get().missing ?? [], missing))
+          await settings.set({ missing });
+      }
       if (kind === "automatic") await rotate(backupDirectory, fileName);
       const info = await stat(path);
       return {
@@ -549,6 +603,7 @@ export const createBackupService = <S extends object>({
         kind,
         size: info.size,
         createdAt,
+        ...(missing.length === 0 ? {} : { missing }),
       };
     } finally {
       await rm(temporary, { force: true });
@@ -557,6 +612,37 @@ export const createBackupService = <S extends object>({
 
   const notABackup = (): BackupError =>
     new BackupError(texts.notABackup, "NOT_A_BACKUP");
+  const damaged = (): BackupError =>
+    new BackupError(texts.damagedBackup, "DAMAGED_BACKUP");
+  /** Reading or unpacking a backup failed: the disk's or the drive's fault, or the file's own. */
+  const readFailure = (error: unknown): BackupError => {
+    if (errorCode(error) === "ENOSPC")
+      return new BackupError(texts.diskFull, "DISK_FULL");
+    return isSystemError(error)
+      ? new BackupError(texts.unreadableBackup, "UNREADABLE_BACKUP")
+      : damaged();
+  };
+
+  /** Whether a file that does not open as a zip was one: a copy cut short, not another file. */
+  const wasArchive = async (path: string): Promise<boolean> => {
+    const handle = await openFile(path, "r");
+    try {
+      const { buffer } = await handle.read(Buffer.alloc(4), 0, 4, 0);
+      return buffer.readUInt32LE(0) === ZIP.SIG_LOCAL;
+    } finally {
+      await handle.close();
+    }
+  };
+
+  const entriesOf = async (path: string): Promise<Map<string, ZipEntry>> => {
+    try {
+      return await readArchiveEntries(path);
+    } catch (error) {
+      if (!isSystemError(error) && (await wasArchive(path)))
+        throw new BackupError(texts.cutShortBackup, "DAMAGED_BACKUP");
+      throw error;
+    }
+  };
 
   /** The key of an encrypted backup: this computer's, or the one its recovery code gives. */
   const backupKey = (
@@ -609,7 +695,7 @@ export const createBackupService = <S extends object>({
     // Outside the reading below: a key store that fails is not a bad backup.
     const own = await dataKey?.();
     try {
-      entries = await readArchiveEntries(path);
+      entries = await entriesOf(path);
       const readPart = async (name: string): Promise<Buffer> => {
         const entry = entries.get(name);
         if (entry === undefined || !entries.has(databaseName))
@@ -649,7 +735,7 @@ export const createBackupService = <S extends object>({
       };
     } catch (error) {
       if (error instanceof BackupError) throw error;
-      throw notABackup();
+      throw isSystemError(error) ? readFailure(error) : notABackup();
     }
     assertAccepted(manifest);
     return {
@@ -662,7 +748,20 @@ export const createBackupService = <S extends object>({
 
   const inspect: BackupService<S>["inspect"] = async (path, options = {}) => {
     const { manifest, entries, legacy } = await open(path, options);
-    return { manifest, entries, legacy };
+    const held = new Set(
+      attachmentParts(manifest, entries).map(({ name }) => name)
+    );
+    return {
+      manifest,
+      entries,
+      legacy,
+      missing: [
+        ...(Array.isArray(manifest.missingAttachments)
+          ? manifest.missingAttachments.map(String)
+          : []),
+        ...manifest.attachments.filter((name) => !held.has(name)),
+      ],
+    };
   };
 
   /** The attachments a backup lists and holds, under a safe name. */
@@ -692,9 +791,137 @@ export const createBackupService = <S extends object>({
       // Opened even when the key stays the same: a damaged one is found before anything changes.
       const content = openSealedFile(keys.from, name, bytes);
       return keys.from === keys.to ? bytes : sealFile(keys.to, name, content);
-    } catch {
-      throw new BackupError(texts.damagedBackup, "DAMAGED_BACKUP");
+    } catch (error) {
+      throw readFailure(error);
     }
+  };
+
+  /** Takes a backup's database out, under this computer's key. */
+  const takeOutDatabase = async (
+    path: string,
+    entries: Map<string, ZipEntry>,
+    keys: { from: DataKey; to: DataKey } | null,
+    target: string
+  ): Promise<void> => {
+    const resealed = `${target}${PARTIAL}`;
+    try {
+      await extractArchiveEntry(
+        path,
+        entries.get(databaseName) as ZipEntry,
+        target,
+        PRIVATE_FILE
+      );
+      if (keys !== null && keys.from !== keys.to) {
+        // From here on the backup is this computer's: its probes and the host use one key.
+        resealCopy(target, keys.from, resealed, keys.to, {
+          id: newFileId(),
+          previous: null,
+        });
+        await rename(resealed, target);
+      }
+    } catch (error) {
+      await rm(resealed, { force: true });
+      throw readFailure(error);
+    }
+  };
+
+  /** The data process's refusal of a backup's database, in the backup's words. */
+  const candidateFailure = (error: unknown): unknown => {
+    if (!(error instanceof DataError) || error instanceof BackupError)
+      return error;
+    if (error.code === "SCHEMA_TOO_NEW")
+      return new BackupError(texts.newerBackup, "NEWER_BACKUP");
+    return error.code === "DAMAGED_BACKUP" ? damaged() : error;
+  };
+
+  /** Whether a listed backup would restore: every part is read, its database checked whole. */
+  const isSound = async ({ path }: BackupEntry): Promise<boolean> => {
+    const temporary = scratch("denetim", now(), ".db");
+    try {
+      const { manifest, entries, keys } = await open(path, {});
+      await mkdir(backupDirectory, { recursive: true, mode: PRIVATE_FOLDER });
+      await takeOutDatabase(path, entries, keys, temporary);
+      await data.request({ type: "check-copy", path: temporary });
+      for (const attachment of attachmentParts(manifest, entries))
+        await readAttachment(path, attachment, keys);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      await rm(temporary, { force: true });
+    }
+  };
+
+  const listSound = async (limit = 5): Promise<BackupEntry[]> => {
+    const extra = settings.get().extraFolder;
+    const own = await listIn(backupDirectory);
+    const copies = extra === null ? [] : await listIn(extra);
+    const sound: BackupEntry[] = [];
+    const candidates = [...own, ...copies].sort(
+      (a, b) => b.createdAt - a.createdAt
+    );
+    for (const entry of candidates) {
+      if (sound.length >= limit) break;
+      if (sound.some(({ fileName }) => fileName === entry.fileName)) continue;
+      if (await isSound(entry)) sound.push(entry);
+    }
+    return sound;
+  };
+
+  /**
+   * Puts a backup's attachments beside the data before the data is replaced, so that a full disk
+   * or a damaged part stops the restore while nothing has changed. A file that is there with other
+   * bytes keeps them until `finish`; `undo` leaves the folder as it was, `drop` only the files that
+   * were there: the data may name the new ones already.
+   */
+  const placeAttachments = async (
+    path: string,
+    parts: readonly { name: string; entry: ZipEntry }[],
+    keys: { from: DataKey; to: DataKey } | null
+  ): Promise<{
+    finish: () => Promise<void>;
+    undo: () => Promise<void>;
+    drop: () => Promise<void>;
+  }> => {
+    const added: string[] = [];
+    const waiting: string[] = [];
+    const drop = async (): Promise<void> => {
+      for (const target of waiting)
+        await rm(`${target}${PARTIAL}`, { force: true });
+    };
+    const undo = async (): Promise<void> => {
+      for (const target of added) await rm(target, { force: true });
+      await drop();
+    };
+    try {
+      // Without a folder nothing can be put back; `inspect` names what is missing.
+      for (const part of attachments === undefined ? [] : parts) {
+        const { directory } = attachments as { directory: string };
+        await mkdir(directory, { recursive: true });
+        const bytes = await readAttachment(path, part, keys);
+        const target = join(directory, part.name);
+        const current = await readFile(target).catch(() => null);
+        if (current?.equals(bytes) === true) continue;
+        const isThere = await exists(target);
+        waiting.push(target);
+        await writeFile(`${target}${PARTIAL}`, bytes);
+        if (isThere) continue;
+        await rename(`${target}${PARTIAL}`, target);
+        waiting.pop();
+        added.push(target);
+      }
+    } catch (error) {
+      await undo();
+      throw errorCode(error) === "ENOSPC" ? readFailure(error) : error;
+    }
+    return {
+      finish: async () => {
+        for (const target of waiting)
+          await rename(`${target}${PARTIAL}`, target);
+      },
+      undo,
+      drop,
+    };
   };
 
   /** Takes a 1.x backup's attachments out into the restore's folder. */
@@ -742,7 +969,6 @@ export const createBackupService = <S extends object>({
       recoveryCode === undefined ? {} : { recoveryCode },
       legacyUpTo
     );
-    const database = entries.get(databaseName) as ZipEntry;
     await mkdir(backupDirectory, { recursive: true, mode: PRIVATE_FOLDER });
     // A backup without `schemas` may be a 1.x one: it is opened in a folder of its own, where its
     // database's own user_version decides (an old manifest can be wrong about it).
@@ -754,25 +980,11 @@ export const createBackupService = <S extends object>({
       folder === null
         ? scratch("geri-yukleme", now(), ".db")
         : join(folder, databaseName);
+    let giveUp = (): Promise<void> => Promise.resolve();
     try {
       if (folder !== null)
         await mkdir(folder, { recursive: true, mode: PRIVATE_FOLDER });
-      try {
-        await extractArchiveEntry(path, database, temporary, PRIVATE_FILE);
-        if (keys !== null && keys.from !== keys.to) {
-          // From here on the backup is this computer's: its probes and the host use one key.
-          const resealed = `${temporary}${PARTIAL}`;
-          resealCopy(temporary, keys.from, resealed, keys.to, {
-            id: newFileId(),
-            previous: null,
-          });
-          await rename(resealed, temporary);
-        }
-      } catch (error) {
-        if (errorCode(error) === "ENOSPC")
-          throw new BackupError(texts.diskFull, "DISK_FULL");
-        throw new BackupError(texts.damagedBackup, "DAMAGED_BACKUP");
-      }
+      await takeOutDatabase(path, entries, keys, temporary);
       let legacy = false;
       if (folder !== null) {
         const version = userVersionOf(temporary);
@@ -799,12 +1011,16 @@ export const createBackupService = <S extends object>({
           }
         }
       }
-      // Every attachment is read whole before anything changes: a
-      // damaged one found after the data was replaced would leave the restore half done.
-      if (attachments !== undefined && !legacy)
-        for (const attachment of attachmentParts(manifest, entries))
-          await readAttachment(path, attachment, keys);
+      // Everything that can refuse the backup comes before the safety copy and the replacement.
+      await data.request({ type: "check-copy", path: temporary });
       await verify?.(temporary);
+      // A 1.x backup's attachments went where the upgrade put them (the document store).
+      const placed = await placeAttachments(
+        path,
+        legacy ? [] : attachmentParts(manifest, entries),
+        keys
+      );
+      giveUp = placed.undo;
       // A file that cannot be read (damaged, or a host that failed to open it) needs no
       // manifest: without it no safety copy is taken, and the replaced file stays aside.
       const current = await data
@@ -818,31 +1034,19 @@ export const createBackupService = <S extends object>({
           keepPrevious = true;
         }
       }
+      // From here on the data may be the backup's, whatever the answer says (a process that ended).
+      giveUp = placed.drop;
       const result = await data.request<DataManifest<S>>({
         type: "replace-with",
         path: temporary,
         keepPrevious,
+        isChecked: true,
       });
-      // A 1.x backup's attachments went where the upgrade put them (the document store).
-      if (attachments !== undefined && !legacy) {
-        await mkdir(attachments.directory, { recursive: true });
-        for (const attachment of attachmentParts(manifest, entries))
-          await writeFile(
-            join(attachments.directory, attachment.name),
-            await readAttachment(path, attachment, keys)
-          );
-      }
+      await placed.finish();
       return result;
     } catch (error) {
-      if (error instanceof DataError && error.code === "SCHEMA_TOO_NEW")
-        throw new BackupError(texts.newerBackup, "NEWER_BACKUP");
-      if (
-        error instanceof DataError &&
-        !(error instanceof BackupError) &&
-        error.code === "DAMAGED_BACKUP"
-      )
-        throw new BackupError(texts.damagedBackup, "DAMAGED_BACKUP");
-      throw error;
+      await giveUp();
+      throw candidateFailure(error);
     } finally {
       if (folder === null) await rm(temporary, { force: true });
       else await rm(folder, { recursive: true, force: true });
@@ -876,6 +1080,7 @@ export const createBackupService = <S extends object>({
   return {
     create,
     list: () => listIn(backupDirectory),
+    listSound,
     inspect,
     restore,
     runAutomatic,

@@ -29,6 +29,8 @@ export type BackupErrorCode =
   | "WRONG_PROGRAM"
   | "NEWER_BACKUP"
   | "DAMAGED_BACKUP"
+  /** The file could not be read: a USB drive taken out, no permission. */
+  | "UNREADABLE_BACKUP"
   | "DISK_FULL"
   | "TOO_LARGE"
   | "REFUSED"

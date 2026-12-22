@@ -189,6 +189,10 @@ export const writeArchive = async (
   }
 };
 
+/** An operating system's refusal (`ENOSPC`, `EIO`), as against what zlib says of the bytes. */
+export const isSystemError = (error: unknown): boolean =>
+  error instanceof Error && "syscall" in error;
+
 const readAt = async (
   handle: FileHandle,
   position: number,
@@ -242,11 +246,14 @@ const dataStart = async (path: string, entry: ZipEntry): Promise<number> => {
   }
 };
 
-/** Streams one part into a sink, checking its size and CRC on the way. */
+/**
+ * Streams one part into a sink, checking its size and CRC on the way. The sink is made once the
+ * stream is ready to listen to it: one that failed earlier would end the process unheard.
+ */
 const streamEntry = async (
   path: string,
   entry: ZipEntry,
-  sink: NodeJS.WritableStream
+  sink: () => NodeJS.WritableStream
 ): Promise<void> => {
   if (entry.method !== ZIP.STORED && entry.method !== ZIP.DEFLATE)
     throw corrupt(
@@ -267,9 +274,11 @@ const streamEntry = async (
       source,
       ...(entry.method === ZIP.DEFLATE ? [createInflateRaw()] : []),
       plain.stream,
-      sink,
+      sink(),
     ]);
-  } catch {
+  } catch (error) {
+    // A full disk or a drive taken out is not the archive's damage.
+    if (isSystemError(error)) throw error;
     throw corrupt(`${entry.name} does not inflate`);
   }
   const { crc, size } = plain.result();
@@ -293,12 +302,13 @@ export const readArchiveEntry = async (
   await streamEntry(
     path,
     entry,
-    new Writable({
-      write(chunk: Buffer, _encoding, done) {
-        chunks.push(chunk);
-        done();
-      },
-    })
+    () =>
+      new Writable({
+        write(chunk: Buffer, _encoding, done) {
+          chunks.push(chunk);
+          done();
+        },
+      })
   );
   return Buffer.concat(chunks);
 };
@@ -310,5 +320,5 @@ export const extractArchiveEntry = async (
   target: string,
   mode = 0o600
 ): Promise<void> => {
-  await streamEntry(path, entry, createWriteStream(target, { mode }));
+  await streamEntry(path, entry, () => createWriteStream(target, { mode }));
 };

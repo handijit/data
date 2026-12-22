@@ -6,6 +6,40 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-22
+
+### Added
+
+- A backup says what it lacks: `BackupEntry.missing`, `BackupSettings.missing`, `inspect().missing` and
+  the manifest's `missingAttachments` name every file the data refers to that did not get in.
+- `createDataHost({ attachments })` also takes `AttachmentRef`s: a file with the name the user knows
+  (`label`), or one that is made again when it is gone (`isDerived`).
+- `createBackupService().listSound(limit?)`: the newest backups that would restore, read whole, from the
+  backup folder and the second one: what to offer in place of a damaged file.
+- The request `check-copy`, and `isChecked` on `replace-with`.
+- `createDataHost({ checkCandidate })`: what the engine refuses a file for (a newer program's tables), asked
+  of a backup's database while the data is still in place.
+- `BackupError` code `UNREADABLE_BACKUP` (a drive taken out); a zip cut short is `DAMAGED_BACKUP` with a
+  sentence of its own instead of "not a backup".
+
+### Changed
+
+- `isSafeAttachmentName` accepts a plain file name of any type. Word, Excel, text and XML files were left
+  out of a backup without a word where a program gave no check of its own.
+
+### Fixed
+
+- A restore writes the attachments before it replaces the data, so a full disk or a damaged part leaves
+  everything as it was. They were written after it.
+- A newer or damaged backup is refused before the safety copy is taken.
+- A full disk or a drive taken out while a backup is unpacked is named as such, not as a damaged backup, and
+  a target that cannot be opened no longer ends the process.
+- An encrypted attachment that does not open is left out and named. It went in, and the whole backup was
+  then refused at its restore.
+- A data file a power cut left empty is taken for damage when there are backups; it opened as a new, empty
+  database.
+- The sentences that sent the user to "Ayarlar › Veri ve yedek" name the section as it is: Yedekleme.
+
 ## [2.10.0] - 2026-12-22
 
 ### Added

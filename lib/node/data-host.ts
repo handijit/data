@@ -5,6 +5,7 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -22,6 +23,7 @@ import {
   toServiceFailure,
 } from "@handijitcom/data";
 import type {
+  AttachmentRef,
   DataHostApi,
   DataManifest,
   DataFailure,
@@ -157,8 +159,11 @@ type DataHostOptions<S extends object> = {
   summarize: (db: Database) => S;
   /** The summary of a damaged file (it cannot be read). */
   emptySummary: S;
-  /** The attachment file names the data refers to; unsafe names are dropped. */
-  attachments?: (db: Database) => readonly string[];
+  /**
+   * The attachment files the data refers to, by name or with the name the user knows
+   * (`AttachmentRef`). A name that is not safe is never read; a backup says that it is missing.
+   */
+  attachments?: (db: Database) => readonly (string | AttachmentRef)[];
   /** Which attachment names are safe to read and write. Default `isSafeAttachmentName`. */
   isSafeAttachment?: (name: string) => boolean;
   /**
@@ -168,6 +173,12 @@ type DataHostOptions<S extends object> = {
   probes?: Readonly<
     Record<string, (db: Database, input: unknown, now: () => number) => unknown>
   >;
+  /**
+   * What `createEngine` refuses a file for, asked of a backup's database before it replaces the
+   * data (tables of a newer program that `migrations` do not see): it throws the reason. The file is
+   * a copy, opened and migrated. Without it such a backup is refused only after the data is gone.
+   */
+  checkCandidate?: (db: Database) => void;
   /** Once the file opened sound (lots past their date to quarantine, say). */
   onOpen?: (engine: DataEngine, db: Database) => void;
   /**
@@ -228,11 +239,11 @@ export const QUICK_CHECK_MAX_BYTES = 128 * 1024 * 1024;
 export const CRASH_CHECK_MAX_BYTES = 1024 * 1024 * 1024;
 
 /**
- * An attachment's file name as a program writes it: a content hash and an extension. Anything
- * else (a path, `..`) is never read or written: a crafted database or backup must not reach
- * files outside the attachments folder.
+ * An attachment's file name as a program writes it: a content hash and the extension of any
+ * type. Anything else (a path, `..`) is never read or written: a crafted database or backup must
+ * not reach files outside the attachments folder.
  */
-export const SAFE_ATTACHMENT_NAME = /^[a-z0-9-]+\.(jpg|jpeg|png|webp|pdf)$/;
+export const SAFE_ATTACHMENT_NAME = /^[a-z0-9-]+\.[a-z0-9]{1,8}$/;
 export const isSafeAttachmentName = (name: string): boolean =>
   SAFE_ATTACHMENT_NAME.test(name);
 
@@ -286,6 +297,7 @@ export const createDataHost = <S extends object>({
   createEngine,
   summarize,
   emptySummary,
+  checkCandidate,
   attachments = () => [],
   isSafeAttachment = isSafeAttachmentName,
   probes = {},
@@ -328,8 +340,17 @@ export const createDataHost = <S extends object>({
   const damagedBackup = (): DataError =>
     new DataError(texts.damagedBackup, "DAMAGED_BACKUP");
 
-  const safeAttachments = (source: Database): string[] =>
-    attachments(source).filter(isSafeAttachment);
+  /** The files the data refers to, each name once. */
+  const referencesOf = (source: Database): AttachmentRef[] => {
+    const found = new Map<string, AttachmentRef>();
+    for (const given of attachments(source)) {
+      const reference = typeof given === "string" ? { name: given } : given;
+      if (!found.has(reference.name)) found.set(reference.name, reference);
+    }
+    return [...found.values()];
+  };
+  const safeNames = (references: readonly AttachmentRef[]): string[] =>
+    references.map(({ name }) => name).filter(isSafeAttachment);
 
   const requireKey = (): DataKey => {
     if (dataKey === null)
@@ -420,6 +441,23 @@ export const createDataHost = <S extends object>({
     restrict(copy, PRIVATE_FILE);
   };
 
+  /**
+   * A file of no bytes would open as a new, empty database. With backups beside it there was data
+   * in it (a power cut can leave a file so); without any it is a first start cut short.
+   */
+  const wasEmptied = (path: string): boolean => {
+    const isEmpty = (own: string): boolean =>
+      !existsSync(own) || statSync(own).size === 0;
+    return (
+      !encrypted &&
+      existsSync(path) &&
+      isEmpty(path) &&
+      isEmpty(`${path}-wal`) &&
+      existsSync(backupDirectory) &&
+      readdirSync(backupDirectory).length > 0
+    );
+  };
+
   const open = (): void => {
     // The data is the business's own: only this user of the computer may read the folder.
     mkdirSync(dataDirectory, { recursive: true, mode: PRIVATE_FOLDER });
@@ -434,6 +472,10 @@ export const createDataHost = <S extends object>({
       }
       // The damaged file is gone (moved away by hand): a new one starts sound.
       rmSync(file(names.damageMarker), { force: true });
+    }
+    if (wasEmptied(path)) {
+      markCorrupt("the file is empty");
+      return;
     }
     const wasLeftOpen = existsSync(file(names.openMarker));
     let opened: Database;
@@ -701,16 +743,26 @@ export const createDataHost = <S extends object>({
   };
 
   /**
+   * Reads a candidate whole (every page and index) on its own before it replaces anything: a
+   * backup with damaged pages opens fine and would replace sound data.
+   */
+  const checkCopy = (path: string): void =>
+    probeCandidate(path, (probe) => {
+      if (checkIntegrity(probe, true).length > 0) throw damagedBackup();
+      checkCandidate?.(probe);
+    });
+
+  /**
    * Puts the database at `source` in place of the data file so that a crash at any moment
    * leaves either the old file or the new one: the copy is made beside it, synced, and renamed
    * over.
    */
-  const replaceWith = (source: string, keepPrevious: boolean): void => {
-    // The candidate is checked whole (every page and index) on its own before it replaces
-    // anything: a backup with damaged pages opens fine and would replace sound data.
-    probeCandidate(source, (probe) => {
-      if (checkIntegrity(probe, true).length > 0) throw damagedBackup();
-    });
+  const replaceWith = (
+    source: string,
+    keepPrevious: boolean,
+    isChecked: boolean
+  ): void => {
+    if (!isChecked) checkCopy(source);
     let captured: unknown;
     let destroyed: DestroyedRecord[] = [];
     try {
@@ -782,11 +834,28 @@ export const createDataHost = <S extends object>({
     }
   };
 
+  const snapshotFrom = (source: Database): DataSnapshot<S> => {
+    const references = referencesOf(source);
+    return {
+      manifest: manifestOf(source),
+      attachments: safeNames(references),
+      // Named only when they say more than the names do.
+      ...(references.every(
+        ({ name, label, isDerived }) =>
+          label === undefined &&
+          isDerived === undefined &&
+          isSafeAttachment(name)
+      )
+        ? {}
+        : { references }),
+    };
+  };
+
   /** The manifest and the attachments of a database file, read from that file (a copy). */
   const snapshotOf = (path: string): DataSnapshot<S> => {
     const copy = openReadOnlyDatabase(path);
     try {
-      return { manifest: manifestOf(copy), attachments: safeAttachments(copy) };
+      return snapshotFrom(copy);
     } finally {
       copy.close();
     }
@@ -871,16 +940,19 @@ export const createDataHost = <S extends object>({
         }
         restrict(request.path, PRIVATE_FILE);
         // An encrypted copy was taken in this very request, so the open database is its snapshot.
-        if (vault !== null)
-          return {
-            manifest: manifestOf(current),
-            attachments: safeAttachments(current),
-          };
+        if (vault !== null) return snapshotFrom(current);
         // The manifest and the attachment list are read from the copy itself: one snapshot.
         return snapshotOf(request.path);
       }
+      case "check-copy":
+        checkCopy(request.path);
+        return true;
       case "replace-with":
-        replaceWith(request.path, request.keepPrevious === true);
+        replaceWith(
+          request.path,
+          request.keepPrevious === true,
+          request.isChecked === true
+        );
         return manifest();
       case "reset":
         // An encrypted file this key did not open may open with another: it is never deleted.
@@ -904,7 +976,7 @@ export const createDataHost = <S extends object>({
             : { maxRows: request.maxRows }),
         });
       case "attachments":
-        return db === null ? [] : safeAttachments(db);
+        return db === null ? [] : safeNames(referencesOf(db));
       case "manifest":
         return manifest();
       case "close":

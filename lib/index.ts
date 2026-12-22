@@ -157,6 +157,7 @@ import type {
   DataMessage,
   DataReply,
   DataRequest,
+  AttachmentRef,
   DataSnapshot,
   RecoveryEnvelope,
 } from "./types/data-process";
@@ -264,6 +265,7 @@ export type {
   DataMessage,
   DataReply,
   DataRequest,
+  AttachmentRef,
   DataSnapshot,
   RecoveryEnvelope,
   DataTable,

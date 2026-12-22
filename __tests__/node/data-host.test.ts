@@ -258,6 +258,54 @@ describe("the data host", () => {
     host.close();
   });
 
+  test("names every file the data refers to once, with the user's name and an unsafe one", () => {
+    const { host, ask } = start({
+      attachments: () => [
+        "aa.docx",
+        { name: "bb.xlsx", label: "Fiyat listesi.xlsx" },
+        { name: "bb.xlsx", label: "Kopya.xlsx" },
+        { name: "cc-thumb.jpg", isDerived: true },
+        "../dd.txt",
+      ],
+    });
+    mkdirSync(backups, { recursive: true });
+    const path = join(backups, "kopya.db");
+    expect(ask({ type: "copy-to", path }).result).toMatchObject({
+      attachments: ["aa.docx", "bb.xlsx", "cc-thumb.jpg"],
+      references: [
+        { name: "aa.docx" },
+        { name: "bb.xlsx", label: "Fiyat listesi.xlsx" },
+        { name: "cc-thumb.jpg", isDerived: true },
+        { name: "../dd.txt" },
+      ],
+    });
+    host.close();
+  });
+
+  // Guard: a file a power cut left empty opened as a new database, without a word.
+  test("takes an emptied file for damage when there are backups, not at a first start", () => {
+    const first = start();
+    first.host.close();
+    const path = join(data, "veri.db");
+    writeFileSync(path, "");
+    const again = start();
+    expect(again.opened.result?.health).toBe("ok");
+    again.host.close();
+    mkdirSync(backups, { recursive: true });
+    writeFileSync(join(backups, "a.yedek"), "x");
+    writeFileSync(path, "");
+    const emptied = start();
+    expect(emptied.opened.result?.health).toBe("corrupt");
+    // Starting over keeps it aside, and the new file is no damage.
+    expect(emptied.ask({ type: "reset" }).result).toMatchObject({
+      health: "ok",
+    });
+    expect(
+      readdirSync(data).some((name) => name.startsWith("veri.db.bozuk-"))
+    ).toBe(true);
+    emptied.host.close();
+  });
+
   test("copies the database with its manifest and attachments read from the copy", () => {
     const { host, ask } = start();
     ask({ type: "op", channel: "items:sample" });

@@ -226,14 +226,45 @@ describe("the backups of an encrypted program", () => {
 
   test("should find a damaged attachment before anything changes", async () => {
     const from = withData();
-    // Sealed for another name: whole in the zip, but not this attachment.
-    from.attach(1, "a1.pdf", sealFile(from.dataKey, "c3.pdf", PDF));
+    from.attach(1, "a1.pdf", PDF);
     const { path } = await from.backups.create("manual");
+    // Sealed for another name: whole in the zip, but not this attachment.
+    const crafted = join(from.folders.root, "crafted.yedek");
+    const parts = [];
+    for (const [name, entry] of await readArchiveEntries(path))
+      parts.push({
+        name,
+        data: name.endsWith("a1.pdf")
+          ? sealFile(from.dataKey, "c3.pdf", PDF)
+          : await readArchiveEntry(path, entry),
+        stored: true,
+      });
+    await writeArchive(crafted, parts);
     from.vault.op("add", 3);
-    await expect(from.backups.restore(path)).rejects.toMatchObject({
+    await expect(from.backups.restore(crafted)).rejects.toMatchObject({
       code: "DAMAGED_BACKUP",
     });
     expect(from.vault.visits().length).toBe(3);
+  });
+
+  // Guard: a sealed file damaged on the disk went into the backup, and the whole backup was then
+  // refused at its restore.
+  test("should name an attachment that does not open, and stay restorable without it", async () => {
+    const from = withData();
+    from.attach(1, "a1.pdf", sealFile(from.dataKey, "c3.pdf", PDF));
+    const { path, missing } = await from.backups.create("manual");
+    expect(missing).toEqual(["a1.pdf"]);
+    await expect(from.backups.restore(path)).resolves.toMatchObject({
+      health: "ok",
+    });
+  });
+
+  test("should list the backups that open with this computer's key", async () => {
+    const from = withData();
+    const { fileName } = await from.backups.create("manual");
+    expect(
+      (await from.backups.listSound()).map((entry) => entry.fileName)
+    ).toEqual([fileName]);
   });
 
   test("should pass a key store's failure on as it is", async () => {

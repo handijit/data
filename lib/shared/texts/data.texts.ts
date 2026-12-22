@@ -11,14 +11,14 @@ export const DATA_TEXTS = {
     diskFull:
       "Diskte yer kalmadı; işlem kaydedilmedi, kayıtlarınız olduğu gibi duruyor. Diskte yer açıp yeniden deneyin.",
     backupDiskFull:
-      "Yedek yazılamadı: hedef diskte yer kalmadı. Diskte yer açın ya da Ayarlar › Veri ve yedek’ten başka bir klasör seçin; kayıtlarınız olduğu gibi duruyor.",
+      "Yedek yazılamadı: hedef diskte yer kalmadı. Diskte yer açın ya da Ayarlar › Yedekleme’den başka bir klasör seçin; kayıtlarınız olduğu gibi duruyor.",
     damagedBackup: "Bu yedeğin veri dosyası bozuk; başka bir yedek seçin.",
     migrationDiskFull:
       "Program verinizi yeni sürüme taşımadan önce yedeğini alamadı: diskte yer kalmadı. Diskte yer açıp programı yeniden açın; kayıtlarınız olduğu gibi duruyor.",
     readOnly:
       "Veri klasörüne yazılamıyor: klasör ya da veri dosyası salt okunur, ya da bu kullanıcının yazma izni yok. Kayıtlarınız değiştirilmedi. Klasöre yazma izni verin (salt okunur bir diskteyse yazılabilir bir diske taşıyın), sonra programı yeniden açın.",
     backupReadOnly:
-      "Yedek yazılamadı: hedef klasör salt okunur ya da bu kullanıcının yazma izni yok. Klasöre yazma izni verin ya da Ayarlar › Veri ve yedek’ten başka bir klasör seçin; kayıtlarınız olduğu gibi duruyor.",
+      "Yedek yazılamadı: hedef klasör salt okunur ya da bu kullanıcının yazma izni yok. Klasöre yazma izni verin ya da Ayarlar › Yedekleme’den başka bir klasör seçin; kayıtlarınız olduğu gibi duruyor.",
     schemaTooNew:
       "Veri dosyası programın daha yeni bir sürümüyle yazılmış; bu sürüm onu açamaz. Kayıtlarınız değiştirilmedi. Açmak için programı güncelleyin.",
     notInitialised: "Veri dosyası açılmadı. Programı kapatıp yeniden açın.",
@@ -60,10 +60,14 @@ export const DATA_TEXTS = {
     diskFull:
       "Diskte yer kalmadı; işlem kaydedilmedi, kayıtlarınız olduğu gibi duruyor. Diskte yer açıp yeniden deneyin.",
     backupDiskFull:
-      "Yedek yazılamadı: hedef diskte yer kalmadı. Diskte yer açın ya da Ayarlar › Veri ve yedek’ten başka bir klasör seçin; kayıtlarınız olduğu gibi duruyor.",
+      "Yedek yazılamadı: hedef diskte yer kalmadı. Diskte yer açın ya da Ayarlar › Yedekleme’den başka bir klasör seçin; kayıtlarınız olduğu gibi duruyor.",
     backupTooLarge:
       "Veri dosyası tek bir yedek dosyasının alabileceğinden (4 GB) büyük. Destek için bize yazın; bu arada veri klasörünü program kapalıyken kopyalayın.",
     damagedBackup: "Bu yedeğin veri dosyası bozuk; başka bir yedek seçin.",
+    cutShortBackup:
+      "Bu dosya yarım ya da bozuk; yedek olarak açılamadı. Dosyayı alındığı yerden yeniden kopyalayın ya da başka bir yedek seçin.",
+    unreadableBackup:
+      "Yedek dosyası okunamadı. USB bellek takılı mı, dosya yerinde mi bakıp yeniden deneyin.",
     extraFolderFailed: (reason: string): string =>
       `Son yedeğin ikinci kopyası klasöre yazılamadı (${reason}). Disk takılı mı, yer var mı bakın ya da başka bir klasör seçin.`,
     notABackup: "Bu dosya bu programın yedeği değil.",
