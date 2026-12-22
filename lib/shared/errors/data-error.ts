@@ -9,7 +9,9 @@ import { ServiceError } from "./service-error";
  *
  * Codes the package uses: `TIMEOUT`, `PROCESS_EXIT`, `PROCESS_START` (the client);
  * `DATA_CORRUPT`, `DISK_FULL`, `READ_ONLY`, `DAMAGED_BACKUP`, `SCHEMA_TOO_NEW`,
- * `NOT_INITIALISED` (the host); `NOT_FOUND`, `VERSION_CONFLICT`, `DELETED`, `DOCUMENT_FINAL`,
+ * `NOT_INITIALISED` (the host); `ENCRYPTION_KEY_MISSING`, `ENCRYPTION_KEY_WRONG`,
+ * `ENCRYPTION_KEY_NOT_STORED`, `DATA_TOO_LARGE`, `NOT_ENCRYPTED`, `RECOVERY_CODE_MISTYPED`, `RECOVERY_CODE_WRONG`
+ * (an encrypted data file); `NOT_FOUND`, `VERSION_CONFLICT`, `DELETED`, `DOCUMENT_FINAL`,
  * `TREE_CYCLE`, `UNDO_NOT_POSSIBLE` (the store, the tree and the undo stack);
  * `ARCHIVE_INVALID`, `ARCHIVE_LEDGER_CHANGED`, `ARCHIVE_REFERENCE` (the open archive);
  * `DATA_ERROR` when none was given. The program's own codes pass through unchanged.
@@ -30,7 +32,11 @@ export type BackupErrorCode =
   | "DISK_FULL"
   | "TOO_LARGE"
   | "REFUSED"
-  | "UPGRADE_FAILED";
+  | "UPGRADE_FAILED"
+  /** An encrypted backup of another key: ask for its recovery code. */
+  | "RECOVERY_CODE_NEEDED"
+  | "RECOVERY_CODE_MISTYPED"
+  | "RECOVERY_CODE_WRONG";
 
 /** A backup failure with a sentence for the user (`message`) and its reason (`code`). */
 export class BackupError extends DataError {

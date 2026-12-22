@@ -226,6 +226,17 @@ Types: `CellValue`, `WireCell`, `Sheet`, `SheetInfo`, `ReadResult`, `DataTable`,
 | `attachCompanies(db, files)`                                                                                                                                                                                                           | Company files `ATTACH`ed read-only (`mode=ro`) to the open connection as `company_<id>`: `queryEach((schema) => sql, params?)` tags rows with the company, joins across files work, `detach()`.                                                     |
 | `copyInThread`, `isCorruption`, `isDiskFull`, `isReadOnly`, `hasNoRoom`, `restrict`, `flush`, `fileStamp`, `PRIVATE_FILE`, `PRIVATE_FOLDER`, `isSafeAttachmentName`, `dataFileNames`, `QUICK_CHECK_MAX_BYTES`, `CRASH_CHECK_MAX_BYTES` | The parts the host is made of. `restrict` only ever takes permissions away; `flush` throws when a file cannot be synced.                                                                                                                            |
 
+An [encrypted data file](#an-encrypted-data-file) adds:
+
+| Name                                                                                                           | What it does                                                                                                                              |
+| -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `createDataHost({ …, encrypted: true })`                                                                       | The same host over an encrypted file; `init` then carries `dataKey`.                                                                      |
+| `createBackupService({ …, dataKey })`                                                                          | Every part of a backup encrypted; `inspect(path, { recoveryCode? })` and `restore(path, { recoveryCode? })` open one of another computer. |
+| `resolveDataKey({ vault, dataFile, name? })`                                                                   | A start's key: `ready`, `created` (with `recoveryCode` and `confirm`) or `needs-code` (with `recover(code)`).                             |
+| `createDataKey()`, `renewRecoveryCode(dataKey)`, `unwrapDataKey(recovery, code)`, `readRecoveryEnvelope(path)` | The parts of it: a new key, a new code for the same key, the key back from a file's envelope and its code.                                |
+| `sealFile(dataKey, name, bytes)`, `openSealedFile(dataKey, name, bytes)`, `isSealed(bytes)`                    | An attachment, encrypted and bound to its file name.                                                                                      |
+| `openEncryptedCopy(path, dataKey, migrations?)`                                                                | A copy that stands alone (`copy-to`, the copy before a migration) as an in-memory database; the file is only read.                        |
+
 ### SQLite contract layer (`@handijitcom/data/sqlite`)
 
 Every function takes the program's own connection (a node:sqlite `DatabaseSync`, or the `raw`
@@ -285,13 +296,13 @@ Types: `SqlConnection`, `SqlStatement`, `SqlValue`, `Transaction`, `DataContext`
 
 ### Electron (`@handijitcom/data/electron`)
 
-| Name                                                                     | What it does                                                                                                             |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `createDataClient({ spawn, init, logger, slowMs?, timeoutMs?, texts? })` | One promise per request; a dead process is started again on the next request.                                            |
-| `forkDataProcess(utilityProcess, modulePath, { serviceName })`           | The `spawn` for it, with `--expose-gc`.                                                                                  |
-| `serveDataProcess(parentPort, host, { restAfterMs?, onExit?, texts? })`  | The utility process's entry: answers, copies on a thread, rests when idle; an answer it cannot send fails as `INTERNAL`. |
-| `serveServiceOverIpc({ ipcMain, channel, dispatch, allow, context? })`   | A service's handler in main: the sender check, then the dispatcher.                                                      |
-| `ipcInvoke(ipcRenderer, channel)`                                        | The preload's `invoke` for `createServiceClient`.                                                                        |
+| Name                                                                     | What it does                                                                                                                                                               |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createDataClient({ spawn, init, logger, slowMs?, timeoutMs?, texts? })` | One promise per request; a dead process is started again on the next request. `init` may be a function that resolves to the request (a key that comes from the key store). |
+| `forkDataProcess(utilityProcess, modulePath, { serviceName })`           | The `spawn` for it, with `--expose-gc`.                                                                                                                                    |
+| `serveDataProcess(parentPort, host, { restAfterMs?, onExit?, texts? })`  | The utility process's entry: answers, copies on a thread, rests when idle; an answer it cannot send fails as `INTERNAL`.                                                   |
+| `serveServiceOverIpc({ ipcMain, channel, dispatch, allow, context? })`   | A service's handler in main: the sender check, then the dispatcher.                                                                                                        |
+| `ipcInvoke(ipcRenderer, channel)`                                        | The preload's `invoke` for `createServiceClient`.                                                                                                                          |
 
 ## Guides
 
@@ -502,6 +513,47 @@ const search = createSearchIndex(db, "product_search");
 search.put(product.id, product.code, product.name, product.brand);
 search.match("şişe su"); // ids, best first; null for an empty query
 ```
+
+### An encrypted data file
+
+For a program that keeps health records. SQLite has no encryption of its own, so the database runs
+in the data process's memory and the disk holds only AES-256-GCM: a copy of the whole database
+(`veri.db`) and a journal of what each request wrote since (`veri.db-gunluk`). The program's
+engine, its operations and its migrations stay as they are.
+
+```ts
+// The data process: one option.
+const host = createDataHost({ ...options, encrypted: true });
+
+// Main, once the window is up (the key store may ask the user).
+const secrets = createSecretStore(); // @handijitcom/electron/main, 2.2 or later
+const found = await resolveDataKey({ vault: secrets, dataFile });
+if (found.status === "created") {
+  await showAndPrint(found.recoveryCode); // once; it is stored nowhere
+  await found.confirm(); // until then, every start gives a new code
+}
+const dataKey =
+  found.status === "needs-code"
+    ? await found.recover(await askForCode()) // RECOVERY_CODE_MISTYPED, RECOVERY_CODE_WRONG
+    : found.dataKey;
+
+const data = createDataClient({
+  spawn,
+  logger,
+  init: { type: "init", dataDirectory, backupDirectory, dataKey },
+});
+const backups = createBackupService({
+  ...backupOptions,
+  dataKey: () => dataKey,
+});
+```
+
+A backup of another computer answers `RECOVERY_CODE_NEEDED`; ask for the code printed there and
+call `restore(path, { recoveryCode })`. The restored data and attachments come under this
+computer's key, so its own printed code is the one that counts from then on. The program encrypts
+its attachments with `sealFile` when it writes them and opens them with `openSealedFile`. When the
+operating system offers no encryption, `resolveDataKey` rejects with the vault's error: nothing is
+created and nothing is written plain.
 
 ### Starting over when the file is damaged and there is no backup
 
@@ -826,6 +878,33 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
   never deleted; without a safety backup the replaced file stays as `.onceki-<time>`. The
   service asks for the current manifest only to decide on the safety backup: a host that
   cannot answer it does not block the restore.
+- **An encrypted file** (`encrypted: true`):
+  - A request's changes (a SQLite session's changeset) are appended to the journal and synced before
+    it is answered. When the disk refuses, the request fails (`DISK_FULL`) and the file is opened
+    again as the disk has it, so memory never shows work that was not saved. Writes outside a
+    request (a timer) wait for the next one: an engine writes in its operations.
+  - A new copy is written instead of a journal record for what a session does not record (a schema
+    change, a table without a primary key, a `NULL` key), for a request of more than 100,000 rows or
+    256 MB, once the journal passes 256 MB (16 MB and a tenth of the database at rest), and after a
+    `purge` entry in `data_journal`: the destroyed values are then in no file, and the search
+    indexes are merged so that they drop its words too. Earlier backups keep what they held.
+  - The copy and the journal are replaced by renames of whole, synced files, and a copy names the one
+    it replaced, so a stop at any moment leaves one matching pair. A last record cut while it was
+    written (never answered) is dropped at the next start. Any other break is damage
+    (`health: "corrupt"`): a changed byte, a record moved, repeated, left out or brought from another
+    file, a journal of another copy, a copy without its journal. Only the last record of a session
+    that did not close cannot be told apart from a cut one, nor whole records removed from the end.
+  - Search indexes (FTS5) replay with the journal and are the same as before, not rebuilt.
+  - The key: 32 random bytes; each file is encrypted under its own key derived from it (HKDF-SHA-256)
+    with a random nonce per record. The recovery code (130 random bits and two check letters)
+    wraps it through scrypt; that envelope is in every file's header. `ENCRYPTION_KEY_MISSING`,
+    `ENCRYPTION_KEY_WRONG` and `NOT_ENCRYPTED` leave the files as they are.
+  - A sort never spills to a temporary file. What the operating system itself writes of the
+    process's memory (swap, hibernation) is outside the package's reach.
+  - Memory: the database's size plus about a fifth, and for a second or two about 2.5 to 3 times the
+    size while it opens or a copy is written. The largest database is 1,900 MB; growth past it is
+    refused with `DATA_TOO_LARGE`. `queryCompanies`, `attachCompanies` and a restore's `upgrade` do
+    not read encrypted files.
 - **Backups**: one zip (`manifest.json`, `veri.db`, `gorseller/…`), written as `.yaziliyor`
   and renamed once whole, in the backup folder and in the second folder alike. The manifest
   is the data's manifest (`schemaVersion`, the summary's keys, `health`), then `program`,
@@ -833,7 +912,8 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
   `attachments.manifestKey` (default `attachments`; a program whose backups said `images`
   keeps that key). `inspect` reads that key, `attachments` or `images`. Automatic
   backups rotate (`keepAuto`); a backup dated in the future is never deleted. A plain zip
-  without ZIP64: up to 4 GiB per part and 65 535 parts.
+  without ZIP64: up to 4 GiB per part and 65 535 parts. An encrypted program's `manifest.json`
+  says only whose backup it is; the data's manifest is encrypted beside it (`manifest.sifreli`).
 - **Answers**: a failure crosses as `{ message, code }` only (no path, no SQL), plus `name`,
   `fields` and `details` for a package's `ServiceError`; the client rejects with a `DataError`
   that keeps them. The host's codes: `DATA_CORRUPT`, `DISK_FULL`, `READ_ONLY`,
@@ -889,6 +969,11 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
 | search: the first 50 of 100,000 records (FTS5)     | 8.0 ms   | 50 ms   |
 | writes: 20 devices × 25, 95th percentile per write | 2.8 ms   | 50 ms   |
 
+An encrypted file of 1.55 million records and as many change-journal entries (1.56 GB), in the
+Node of Electron 45.7: opened in 1.3 s, a save 4 ms (95th percentile 4.8 ms), a new copy in 1.5 s;
+1.9 GB of memory, 4.9 GB for a moment while a copy is written. Without the journal entries
+(0.75 GB): 0.7 s, 4 ms, 0.4 s; 0.9 GB and 2.4 GB.
+
 Node 26.11.0 on an Apple M5 (macOS). The concurrent writes are a store insert and a series
 number in one transaction each, queued in front of one data process as a program's local
 network devices are; every row and every number arrives, and the journal verifies.
@@ -897,11 +982,11 @@ network devices are; every row and every number arrives, and the journal verifie
 
 | Entry                        | Gzip    | Budget  |
 | ---------------------------- | ------- | ------- |
-| `@handijitcom/data`          | 24.1 kB | 25 kB   |
+| `@handijitcom/data`          | 25.7 kB | 26 kB   |
 | `@handijitcom/data/sheet`    | 19.6 kB | 20.5 kB |
-| `@handijitcom/data/node`     | 23.6 kB | 24.5 kB |
-| `@handijitcom/data/sqlite`   | 34.4 kB | 35.5 kB |
-| `@handijitcom/data/electron` | 3.0 kB  | 3.5 kB  |
+| `@handijitcom/data/node`     | 36.4 kB | 37.5 kB |
+| `@handijitcom/data/sqlite`   | 38.5 kB | 38.8 kB |
+| `@handijitcom/data/electron` | 3.5 kB  | 3.7 kB  |
 
 `npm run size` measures them, unminified with their comments. The pure entry has no side
 effects and its module-level calls are marked pure, so a renderer bundles only what it imports
@@ -929,6 +1014,11 @@ install the newer build. The file is left as it is.
 **The program does not start: `READ_ONLY`.** The data folder, the data file or the volume may
 not be written by this user: give the folder write permission or move it to a writable disk.
 The program can show the folder's path beside `DATA_TEXTS.host.readOnly`.
+
+**The program does not start: `ENCRYPTION_KEY_WRONG`.** The encrypted file was written on another
+computer, or this one's key store was reset: `resolveDataKey` answers `needs-code` when there is no
+key; ask for the printed recovery code. Without the key store and the code the data cannot be read
+by anyone.
 
 **The file is damaged and there is no backup.** `backups.reset()` sets the damaged file aside
 (renamed, never deleted) and opens empty data.

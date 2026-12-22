@@ -6,6 +6,24 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-22
+
+### Added
+
+- An encrypted data file, for programs that keep health records: `createDataHost({ encrypted: true })`
+  with a `dataKey` in `init`. The database runs in memory; the disk holds an AES-256-GCM copy and a
+  journal each request is synced into before it is answered. Copies, probes, restores, resets and
+  the copy before a migration work on it and are encrypted too. Without the option nothing changes.
+- `createBackupService({ dataKey })`: encrypted backups; `inspect` and `restore` take a
+  `recoveryCode` for a backup of another computer. `BackupError` codes `RECOVERY_CODE_NEEDED`,
+  `RECOVERY_CODE_MISTYPED`, `RECOVERY_CODE_WRONG`.
+- `resolveDataKey`, `createDataKey`, `renewRecoveryCode`, `unwrapDataKey`, `readRecoveryEnvelope`:
+  the key in the operating system's key store and the recovery code that is printed once.
+- `sealFile`, `openSealedFile`, `isSealed` for attachments; `openEncryptedCopy`.
+- `createDataClient`'s `init` may be a function that resolves to the request.
+- `DATA_TEXTS.encryption`; types `DataKey`, `RecoveryEnvelope`, `CreatedDataKey`, `KeyVault`,
+  `ResolvedDataKey`.
+
 ## [2.6.2] - 2026-12-22
 
 ### Fixed

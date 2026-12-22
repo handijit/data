@@ -20,6 +20,21 @@ import type {
   LegacyAttachment,
   RestoreOptions,
 } from "./node/backup-service";
+import {
+  createDataKey,
+  renewRecoveryCode,
+  unwrapDataKey,
+} from "./node/data-key";
+import type { CreatedDataKey } from "./node/data-key";
+import { openEncryptedCopy } from "./node/encrypted-database";
+import {
+  isSealed,
+  openSealedFile,
+  readRecoveryEnvelope,
+  sealFile,
+} from "./node/encrypted-file";
+import { resolveDataKey } from "./node/resolve-data-key";
+import type { KeyVault, ResolvedDataKey } from "./node/resolve-data-key";
 import { createCompanyRegistry } from "./node/company-registry";
 import type {
   CompanyEntry,
@@ -93,6 +108,7 @@ export {
   createBackupService,
   createCompanyRegistry,
   createDataHost,
+  createDataKey,
   createImportBatchStore,
   createImportSnapshotStore,
   createSearchIndex,
@@ -108,20 +124,28 @@ export {
   isDiskFull,
   isReadOnly,
   isSafeAttachmentName,
+  isSealed,
   openDatabase,
+  openEncryptedCopy,
   openReadOnlyDatabase,
+  openSealedFile,
   PRIVATE_FILE,
   PRIVATE_FOLDER,
   queryCompanies,
   QUICK_CHECK_MAX_BYTES,
   readArchiveEntries,
   readArchiveEntry,
+  readRecoveryEnvelope,
   relieveMemory,
+  renewRecoveryCode,
+  resolveDataKey,
   restrict,
   SAFE_ATTACHMENT_NAME,
   SchemaTooNewError,
   schemaVersion,
+  sealFile,
   searchIndexTableSql,
+  unwrapDataKey,
   writeArchive,
 };
 export type {
@@ -139,6 +163,7 @@ export type {
   CompanyPaths,
   CompanyRegistry,
   ConsolidatedRow,
+  CreatedDataKey,
   Database,
   DataEngine,
   DataFileNames,
@@ -146,9 +171,11 @@ export type {
   DataHostOptions,
   DataRequester,
   EngineContext,
+  KeyVault,
   LegacyAttachment,
   Migration,
   OpenOptions,
+  ResolvedDataKey,
   RestoreOptions,
   SearchIndex,
   WatchedFile,

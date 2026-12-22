@@ -25,6 +25,25 @@ export const DATA_TEXTS = {
     internal:
       "İşlem programdaki bir hata yüzünden yanıtlanamadı. Kayıtlarınızı denetleyip yeniden deneyin; sürerse programı güncelleyin ya da destek ekibine yazın.",
   },
+  /** The encrypted data file (a health program): its key and its recovery code. */
+  encryption: {
+    keyMissing:
+      "Veri dosyası şifreli ve anahtarı verilmedi. Programı kapatıp yeniden açın; sürerse destek ekibine yazın.",
+    wrongKey:
+      "Veri dosyası bu bilgisayardaki anahtarla açılmıyor. Kurulumda yazdırdığınız kurtarma kodunu girin; kayıtlarınız değiştirilmedi.",
+    notEncrypted:
+      "Bu dosya şifreli bir veri dosyası değil; program onu açmaz. Kayıtlarınız değiştirilmedi.",
+    keyNotStored:
+      "Şifreleme anahtarı bu bilgisayarda saklanamadı; veri dosyası oluşturulmadı. Programı kapatıp yeniden açın; sürerse destek ekibine yazın.",
+    tooLarge:
+      "Şifreli veri dosyası en büyük boyutuna ulaştı; yeni kayıt kaydedilmedi. Kayıtlarınız olduğu gibi duruyor; destek ekibine yazın.",
+    codeNeeded:
+      "Bu yedek başka bir bilgisayarda alınmış. Açmak için o bilgisayarda yazdırılan kurtarma kodunu girin.",
+    codeMistyped:
+      "Kurtarma kodu eksik ya da yanlış yazılmış. Kâğıttaki kodu denetleyip yeniden girin.",
+    codeWrong:
+      "Bu kurtarma kodu bu dosyayı açmıyor. Dosyanın alındığı bilgisayarda yazdırılan kodu girin.",
+  },
   /** What main says when the data process does not answer. */
   client: {
     timeout:
@@ -133,6 +152,7 @@ export const DATA_TEXTS = {
 /** The shape of `DATA_TEXTS`, each group with plain `string` values. */
 export type DataTexts = {
   host: Record<keyof (typeof DATA_TEXTS)["host"], string>;
+  encryption: Record<keyof (typeof DATA_TEXTS)["encryption"], string>;
   client: Record<keyof (typeof DATA_TEXTS)["client"], string>;
   backup: Omit<
     Record<keyof (typeof DATA_TEXTS)["backup"], string>,

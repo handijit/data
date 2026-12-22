@@ -70,6 +70,36 @@ describe("createDataClient", () => {
     await data.stop();
   });
 
+  test("waits for a first request that is made on demand, once per process", async () => {
+    const make = vi
+      .fn(() => Promise.resolve(init))
+      .mockRejectedValueOnce(new Error("no key store"));
+    const spawn = vi.fn(() => inProcessPort());
+    const data = createDataClient({ spawn, init: make, logger });
+    // What the key store says reaches the caller; no process is started for it.
+    await expect(data.whenReady()).rejects.toThrow("no key store");
+    expect(spawn).not.toHaveBeenCalled();
+    await Promise.all([data.whenReady(), data.whenReady()]);
+    expect(make).toHaveBeenCalledTimes(2);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    await data.stop();
+  });
+
+  test("starts no process for a program that quit while the first request was made", async () => {
+    const waiting: ((value: typeof init) => void)[] = [];
+    const spawn = vi.fn(() => inProcessPort());
+    const data = createDataClient({
+      spawn,
+      init: () => new Promise((resolve) => waiting.push(resolve)),
+      logger,
+    });
+    const asked = data.whenReady().catch((error: unknown) => error);
+    await data.stop();
+    waiting[0]?.(init);
+    expect(await asked).toMatchObject({ code: "PROCESS_START" });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   test("turns an error in the data process into a DataError with its message and code", async () => {
     const data = client();
     const error = await data

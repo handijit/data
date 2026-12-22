@@ -14,10 +14,13 @@ import { basename, join } from "node:path";
 
 import { BackupError, DATA_TEXTS, DataError } from "@handijitcom/data";
 import type {
+  BackupErrorCode,
+  DataKey,
   DataManifest,
   DataRequest,
   DataSnapshot,
   DataTexts,
+  RecoveryEnvelope,
 } from "@handijitcom/data";
 import type { ZipEntry } from "@handijitcom/data/sheet";
 
@@ -30,7 +33,16 @@ import {
   type ArchiveInput,
 } from "./archive";
 import { isSafeAttachmentName } from "./data-host";
+import { isRecoveryEnvelope, keyIdOf, unwrapDataKey } from "./data-key";
 import { openReadOnlyDatabase, schemaVersion } from "./database";
+import {
+  isSealed,
+  newFileId,
+  openSealedFile,
+  readRecoveryEnvelope,
+  resealCopy,
+  sealFile,
+} from "./encrypted-file";
 import { PRIVATE_FILE, PRIVATE_FOLDER } from "./private-files";
 
 /** Why a backup was taken. */
@@ -101,6 +113,14 @@ type BackupServiceOptions<S extends object> = {
      */
     manifestKey?: string;
   };
+  /**
+   * The key of an encrypted data file (`createDataHost`'s `encrypted`), given each time so that a
+   * renewed recovery code counts at once. Every part of a backup is then encrypted: the database,
+   * the manifest and each attachment (one that lies plain on the disk is encrypted on its way
+   * in). A backup of another computer opens with the recovery code printed there, and a restore
+   * brings it under this computer's key. `upgrade` does not go with it.
+   */
+  dataKey?: () => DataKey | Promise<DataKey>;
   /** Part names in the archive. Defaults `veri.db` and `manifest.json`. */
   archiveNames?: { database?: string; manifest?: string };
   /** The kinds' words in file names. Defaults `otomatik`, `elle`, `geri-yukleme-oncesi`, `sifirlama-oncesi`. */
@@ -122,8 +142,14 @@ type BackupService<S extends object> = {
   create: (kind: BackupKind, targetPath?: string) => Promise<BackupEntry>;
   /** The backups in the backup folder, newest first. */
   list: () => Promise<BackupEntry[]>;
-  /** Reads and checks a backup file; throws a `BackupError` with a sentence for the user. */
-  inspect: (path: string) => Promise<{
+  /**
+   * Reads and checks a backup file; throws a `BackupError` with a sentence for the user:
+   * `RECOVERY_CODE_NEEDED` for an encrypted backup of another key, until `recoveryCode` opens it.
+   */
+  inspect: (
+    path: string,
+    options?: { recoveryCode?: string }
+  ) => Promise<{
     manifest: BackupManifest<S>;
     entries: Map<string, ZipEntry>;
     /**
@@ -162,6 +188,8 @@ type LegacyAttachment = {
 
 /** Options of `restore`. */
 type RestoreOptions<S extends object = Record<string, unknown>> = {
+  /** The code printed where an encrypted backup of another key was taken. */
+  recoveryCode?: string;
   verify?: (databasePath: string) => Promise<void>;
   /**
    * Brings a 1.x backup's database up to this program's schema: the program's frozen 1.x
@@ -256,6 +284,9 @@ const userVersionOf = (path: string): number | null => {
   }
 };
 
+/** The sealed manifest beside the plain one, which then only says whose backup it is. */
+const SEALED_MANIFEST = "manifest.sifreli";
+
 /**
  * One file holds everything: the database (a consistent copy taken while in use), the
  * attachments and a manifest, as a zip any unzip tool opens. Automatic backups rotate; the
@@ -270,6 +301,7 @@ export const createBackupService = <S extends object>({
   extension,
   settings,
   attachments,
+  dataKey,
   archiveNames = {},
   kindNames: customKindNames = {},
   accept = (manifest) => manifest.program === program.slug,
@@ -443,7 +475,11 @@ export const createBackupService = <S extends object>({
         type: "copy-to",
         path: temporary,
       });
-      const files: ArchiveInput[] = [{ name: databaseName, path: temporary }];
+      const key = await dataKey?.();
+      const files: ArchiveInput[] = [
+        // Encrypted bytes do not deflate.
+        { name: databaseName, path: temporary, stored: key !== undefined },
+      ];
       const present: string[] = [];
       if (attachments !== undefined) {
         for (const name of snapshot.attachments) {
@@ -455,23 +491,48 @@ export const createBackupService = <S extends object>({
             // A missing attachment is not worth losing a backup over.
             continue;
           }
-          files.push({ name: `${prefix}${name}`, data: bytes });
+          if (key !== undefined && !isSealed(bytes))
+            bytes = sealFile(key, name, bytes);
+          files.push({
+            name: `${prefix}${name}`,
+            data: bytes,
+            stored: key !== undefined,
+          });
           present.push(name);
         }
       }
-      const manifest = {
-        ...snapshot.manifest,
+      const origin = {
         program: program.slug,
         productName: program.productName,
         version: program.version,
         createdAt,
         kind: kindNames[kind],
+      };
+      const manifest = {
+        ...snapshot.manifest,
+        ...origin,
         [listKey]: present,
       };
-      files.unshift({
-        name: manifestName,
-        data: new TextEncoder().encode(JSON.stringify(manifest, null, 2)),
-      });
+      const encode = (value: object): Uint8Array =>
+        new TextEncoder().encode(JSON.stringify(value, null, 2));
+      if (key === undefined)
+        files.unshift({ name: manifestName, data: encode(manifest) });
+      else
+        files.unshift(
+          {
+            name: manifestName,
+            // The envelope of the copy itself: its code is the one that opens this backup.
+            data: encode({
+              ...origin,
+              recovery: readRecoveryEnvelope(temporary),
+            }),
+          },
+          {
+            name: SEALED_MANIFEST,
+            data: sealFile(key, SEALED_MANIFEST, encode(manifest)),
+            stored: true,
+          }
+        );
       const fileName =
         targetPath === undefined
           ? await freeName(createdAt, kind)
@@ -497,27 +558,84 @@ export const createBackupService = <S extends object>({
   const notABackup = (): BackupError =>
     new BackupError(texts.notABackup, "NOT_A_BACKUP");
 
-  const inspect = async (
+  /** The key of an encrypted backup: this computer's, or the one its recovery code gives. */
+  const backupKey = (
+    own: DataKey,
+    recovery: RecoveryEnvelope,
+    recoveryCode: string | undefined
+  ): DataKey => {
+    if (recovery.keyId === keyIdOf(own.key)) return own;
+    if (recoveryCode === undefined)
+      throw new BackupError(
+        DATA_TEXTS.encryption.codeNeeded,
+        "RECOVERY_CODE_NEEDED"
+      );
+    try {
+      return unwrapDataKey(recovery, recoveryCode);
+    } catch (error) {
+      const { message, code } = error as DataError;
+      throw new BackupError(message, code as BackupErrorCode);
+    }
+  };
+
+  type ReadManifest = BackupManifest<S> & Record<string, unknown>;
+
+  const assertAccepted = (manifest: BackupManifest<S>): void => {
+    if (accept(manifest)) return;
+    throw new BackupError(
+      texts.wrongProgram(
+        typeof manifest.productName === "string" && manifest.productName !== ""
+          ? manifest.productName
+          : String(manifest.program)
+      ),
+      "WRONG_PROGRAM"
+    );
+  };
+
+  const open = async (
     path: string,
+    { recoveryCode }: { recoveryCode?: string },
     legacyUpTo = LEGACY_UP_TO
   ): Promise<{
     manifest: BackupManifest<S>;
     entries: Map<string, ZipEntry>;
     legacy: boolean;
+    /** The key the parts are encrypted with, and this computer's; null for a plain backup. */
+    keys: { from: DataKey; to: DataKey } | null;
   }> => {
     let entries: Map<string, ZipEntry>;
     let manifest: BackupManifest<S>;
+    let keys: { from: DataKey; to: DataKey } | null = null;
+    // Outside the reading below: a key store that fails is not a bad backup.
+    const own = await dataKey?.();
     try {
       entries = await readArchiveEntries(path);
-      const manifestEntry = entries.get(manifestName);
-      if (manifestEntry === undefined || !entries.has(databaseName))
-        throw notABackup();
-      const parsed = JSON.parse(
-        (await readArchiveEntry(path, manifestEntry, 1024 * 1024)).toString(
-          "utf8"
-        )
-      ) as BackupManifest<S> & Record<string, unknown>;
+      const readPart = async (name: string): Promise<Buffer> => {
+        const entry = entries.get(name);
+        if (entry === undefined || !entries.has(databaseName))
+          throw notABackup();
+        return readArchiveEntry(path, entry, 1024 * 1024);
+      };
+      let parsed = JSON.parse(
+        (await readPart(manifestName)).toString("utf8")
+      ) as ReadManifest | null;
       if (typeof parsed !== "object" || parsed === null) throw notABackup();
+      if (own !== undefined) {
+        // A plain backup is not this program's: it never writes one.
+        if (!isRecoveryEnvelope(parsed.recovery)) throw notABackup();
+        assertAccepted(parsed);
+        const from = backupKey(own, parsed.recovery, recoveryCode);
+        keys = { from, to: own };
+        parsed = JSON.parse(
+          Buffer.from(
+            openSealedFile(
+              from,
+              SEALED_MANIFEST,
+              await readPart(SEALED_MANIFEST)
+            )
+          ).toString("utf8")
+        ) as ReadManifest;
+      }
       // Backups taken before this package listed their attachments as `images`.
       const listed =
         [parsed[listKey], parsed.attachments, parsed.images].find(
@@ -533,21 +651,18 @@ export const createBackupService = <S extends object>({
       if (error instanceof BackupError) throw error;
       throw notABackup();
     }
-    if (!accept(manifest))
-      throw new BackupError(
-        texts.wrongProgram(
-          typeof manifest.productName === "string" &&
-            manifest.productName !== ""
-            ? manifest.productName
-            : String(manifest.program)
-        ),
-        "WRONG_PROGRAM"
-      );
+    assertAccepted(manifest);
     return {
       manifest,
       entries,
-      legacy: isLegacyManifest(manifest, legacyUpTo),
+      legacy: keys === null && isLegacyManifest(manifest, legacyUpTo),
+      keys,
     };
+  };
+
+  const inspect: BackupService<S>["inspect"] = async (path, options = {}) => {
+    const { manifest, entries, legacy } = await open(path, options);
+    return { manifest, entries, legacy };
   };
 
   /** The attachments a backup lists and holds, under a safe name. */
@@ -568,10 +683,15 @@ export const createBackupService = <S extends object>({
    */
   const readAttachment = async (
     path: string,
-    { entry }: { entry: ZipEntry }
-  ): Promise<Buffer> => {
+    { entry, name }: { entry: ZipEntry; name: string },
+    keys: { from: DataKey; to: DataKey } | null
+  ): Promise<Uint8Array> => {
     try {
-      return await readArchiveEntry(path, entry);
+      const bytes = await readArchiveEntry(path, entry);
+      if (keys === null) return bytes;
+      // Opened even when the key stays the same: a damaged one is found before anything changes.
+      const content = openSealedFile(keys.from, name, bytes);
+      return keys.from === keys.to ? bytes : sealFile(keys.to, name, content);
     } catch {
       throw new BackupError(texts.damagedBackup, "DAMAGED_BACKUP");
     }
@@ -589,7 +709,7 @@ export const createBackupService = <S extends object>({
     await mkdir(target, { recursive: true, mode: PRIVATE_FOLDER });
     for (const attachment of attachmentParts(manifest, entries)) {
       const file = join(target, attachment.name);
-      await writeFile(file, await readAttachment(path, attachment), {
+      await writeFile(file, await readAttachment(path, attachment, null), {
         mode: PRIVATE_FILE,
       });
       taken.push({ name: attachment.name, path: file });
@@ -606,9 +726,22 @@ export const createBackupService = <S extends object>({
    */
   const restore = async (
     path: string,
-    { verify, upgrade, legacyUpTo = LEGACY_UP_TO }: RestoreOptions<S> = {}
+    {
+      verify,
+      upgrade,
+      legacyUpTo = LEGACY_UP_TO,
+      recoveryCode,
+    }: RestoreOptions<S> = {}
   ): Promise<DataManifest<S>> => {
-    const { manifest, entries } = await inspect(path, legacyUpTo);
+    if (dataKey !== undefined && upgrade !== undefined)
+      throw new TypeError(
+        "restore: upgrade reads a plain 1.x database; an encrypted program has none"
+      );
+    const { manifest, entries, keys } = await open(
+      path,
+      recoveryCode === undefined ? {} : { recoveryCode },
+      legacyUpTo
+    );
     const database = entries.get(databaseName) as ZipEntry;
     await mkdir(backupDirectory, { recursive: true, mode: PRIVATE_FOLDER });
     // A backup without `schemas` may be a 1.x one: it is opened in a folder of its own, where its
@@ -626,6 +759,15 @@ export const createBackupService = <S extends object>({
         await mkdir(folder, { recursive: true, mode: PRIVATE_FOLDER });
       try {
         await extractArchiveEntry(path, database, temporary, PRIVATE_FILE);
+        if (keys !== null && keys.from !== keys.to) {
+          // From here on the backup is this computer's: its probes and the host use one key.
+          const resealed = `${temporary}${PARTIAL}`;
+          resealCopy(temporary, keys.from, resealed, keys.to, {
+            id: newFileId(),
+            previous: null,
+          });
+          await rename(resealed, temporary);
+        }
       } catch (error) {
         if (errorCode(error) === "ENOSPC")
           throw new BackupError(texts.diskFull, "DISK_FULL");
@@ -661,7 +803,7 @@ export const createBackupService = <S extends object>({
       // damaged one found after the data was replaced would leave the restore half done.
       if (attachments !== undefined && !legacy)
         for (const attachment of attachmentParts(manifest, entries))
-          await readAttachment(path, attachment);
+          await readAttachment(path, attachment, keys);
       await verify?.(temporary);
       // A file that cannot be read (damaged, or a host that failed to open it) needs no
       // manifest: without it no safety copy is taken, and the replaced file stays aside.
@@ -687,7 +829,7 @@ export const createBackupService = <S extends object>({
         for (const attachment of attachmentParts(manifest, entries))
           await writeFile(
             join(attachments.directory, attachment.name),
-            await readAttachment(path, attachment)
+            await readAttachment(path, attachment, keys)
           );
       }
       return result;

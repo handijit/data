@@ -1,7 +1,7 @@
 {
   "name": "@handijitcom/data",
-  "version": "2.6.2",
-  "description": "Local data for Han Dijit desktop programs: node:sqlite with forward-only program and module migrations, savepoints, integrity checks and recovery; the data contract's record store (UUIDv7 ids, common columns, optimistic lock, soft delete, local columns), table registry, hash-chained change journal, number series, tree helper, company and node records, sample data and three-way merge; a service bridge that keeps error codes across Electron IPC; a data-process host and utilityProcess client; one-file .zip backups with verified, atomic restore; a dependency-free xlsx, csv and zip codec; an import pipeline with dry-run and undo; Turkish-folded search and unique keys.",
+  "version": "2.7.0",
+  "description": "Local data for Han Dijit desktop programs: node:sqlite with forward-only program and module migrations, savepoints, integrity checks and recovery; the data contract's record store (UUIDv7 ids, common columns, optimistic lock, soft delete, local columns), table registry, hash-chained change journal, number series, tree helper, company and node records, sample data and three-way merge; a service bridge that keeps error codes across Electron IPC; a data-process host and utilityProcess client; one-file .zip backups with verified, atomic restore; an optional encrypted data file (AES-256-GCM) with a recovery code; a dependency-free xlsx, csv and zip codec; an import pipeline with dry-run and undo; Turkish-folded search and unique keys.",
   "author": "Ahmet ilhan <ahmetilhan.dev@gmail.com>",
   "license": "MIT",
   "repository": {
@@ -114,9 +114,10 @@
     "size": "node ./scripts/report-size.mjs",
     "bench": "node ./scripts/bench.mjs",
     "verify:build": "node ./scripts/verify-build.mjs",
+    "test:kill": "node ./scripts/encrypted-kill.mjs",
     "lint:package": "publint && attw --pack .",
     "test:smoke": "sh ./scripts/smoke-test.sh",
-    "verify": "npm run lint && npm run architecture && npm run typecheck && npm run test && npm run build && npm run verify:build && npm run size && npm run lint:package && npm run test:smoke",
+    "verify": "npm run lint && npm run architecture && npm run typecheck && npm run test && npm run build && npm run verify:build && npm run test:kill && npm run size && npm run lint:package && npm run test:smoke",
     "prepublishOnly": "npm run verify"
   },
   "keywords": [
@@ -127,6 +128,7 @@
     "integrity-check",
     "wal",
     "backup",
+    "encryption",
     "restore",
     "zip",
     "xlsx",

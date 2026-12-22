@@ -35,12 +35,17 @@ type DataLogger = {
   error: (message: string, context?: Record<string, unknown>) => void;
 };
 
+type InitRequest = Extract<DataRequest, { type: "init" }>;
+
 /** Options of `createDataClient`. */
 type DataClientOptions = {
   /** Starts the data process (`forkDataProcess`). */
   spawn: () => DataPort;
-  /** The first request every new process gets. */
-  init: Extract<DataRequest, { type: "init" }>;
+  /**
+   * The first request every new process gets, or what makes it: an encrypted file's key comes
+   * from the operating system's key store, which may not be asked before the window is up.
+   */
+  init: InitRequest | (() => Promise<InitRequest>);
   logger: DataLogger;
   /** After this long a request still running is logged. Default 2 minutes. */
   slowMs?: number;
@@ -133,7 +138,9 @@ export const createDataClient = ({
       target.postMessage({ id, request });
     });
 
-  const start = (): Promise<unknown> => {
+  const start = async (first: InitRequest): Promise<unknown> => {
+    // The program quit while the key was being fetched: no process is left behind.
+    if (isStopping) throw new DataError(texts.processStart, "PROCESS_START");
     const child = spawn();
     port = child;
     child.on("message", (reply) => {
@@ -161,7 +168,7 @@ export const createDataClient = ({
         entry.reject(new DataError(texts.processExit, "PROCESS_EXIT"));
       }
     });
-    return send(init, child);
+    return send(first, child);
   };
 
   // When the last request was asked: background work (the daily backup) waits for a pause.
@@ -169,8 +176,9 @@ export const createDataClient = ({
   const request = async <T>(message: DataRequest): Promise<T> => {
     lastRequestAt = Date.now();
     isStopping = false;
-    if (port === null || ready === null) {
-      const starting = start();
+    if (ready === null) {
+      const starting =
+        typeof init === "function" ? init().then(start) : start(init);
       ready = starting;
       // A start that failed is not remembered: the next request starts the process again
       // instead of failing forever with the first error.

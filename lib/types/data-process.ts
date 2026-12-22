@@ -1,4 +1,20 @@
 /**
+ * A data key wrapped by its recovery code: useless without the code, so every encrypted file and
+ * backup carries it. Hexadecimal text; `keyId` names the key without telling anything about it.
+ */
+type RecoveryEnvelope = {
+  keyId: string;
+  salt: string;
+  nonce: string;
+  tag: string;
+  data: string;
+};
+/** The key of an encrypted data file (32 bytes) with its recovery envelope. Never logged. */
+type DataKey = {
+  key: Uint8Array;
+  recovery: RecoveryEnvelope;
+};
+/**
  * What main asks the data process. Every request travels with an id its answer repeats
  * (`DataMessage`). A program's own work goes through `op`: the data host looks `channel` up in
  * the ops its engine supplies.
@@ -8,6 +24,8 @@ type DataRequest =
       type: "init";
       dataDirectory: string;
       backupDirectory: string;
+      /** The key of an encrypted host's file (`createDataHost`'s `encrypted`). */
+      dataKey?: DataKey;
     }
   | {
       type: "op";
@@ -128,9 +146,11 @@ type DataHostApi = {
 export type {
   DataFailure,
   DataHostApi,
+  DataKey,
   DataManifest,
   DataMessage,
   DataReply,
   DataRequest,
   DataSnapshot,
+  RecoveryEnvelope,
 };

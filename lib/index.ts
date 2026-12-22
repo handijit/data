@@ -152,11 +152,13 @@ import type {
 import type {
   DataFailure,
   DataHostApi,
+  DataKey,
   DataManifest,
   DataMessage,
   DataReply,
   DataRequest,
   DataSnapshot,
+  RecoveryEnvelope,
 } from "./types/data-process";
 import type {
   ColumnMapping,
@@ -257,11 +259,13 @@ export type {
   ColumnType,
   DataFailure,
   DataHostApi,
+  DataKey,
   DataManifest,
   DataMessage,
   DataReply,
   DataRequest,
   DataSnapshot,
+  RecoveryEnvelope,
   DataTable,
   DataTexts,
   ErrorReviver,

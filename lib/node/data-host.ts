@@ -3,6 +3,7 @@ import {
   constants,
   copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   renameSync,
   rmSync,
@@ -23,6 +24,7 @@ import type {
   DataHostApi,
   DataManifest,
   DataFailure,
+  DataKey,
   DataReply,
   DataRequest,
   DataSnapshot,
@@ -44,6 +46,18 @@ import {
   type Database,
   type Migration,
 } from "./database";
+import {
+  openEncryptedCopy,
+  openEncryptedDatabase,
+  type EncryptedDatabase,
+} from "./encrypted-database";
+import {
+  copyIdOf,
+  JOURNAL_SUFFIX,
+  newFileId,
+  resealCopy,
+  startJournal,
+} from "./encrypted-file";
 import {
   fileStamp,
   flush,
@@ -132,6 +146,13 @@ type DataHostOptions<S extends object> = {
   quickCheckMaxBytes?: number;
   /** After a session that did not close, files up to this size are checked. Default 1 GB. */
   crashCheckMaxBytes?: number;
+  /**
+   * The data file is encrypted (a health program): the database runs in memory, the disk holds
+   * only an AES-256-GCM copy and a journal of what each request wrote, and every copy the host
+   * hands out is encrypted too. `init` must then carry a `dataKey`. Default false: a plain
+   * SQLite file.
+   */
+  encrypted?: boolean;
   /** Limits and texts of `read-sheet`. */
   readSheet?: ReadSpreadsheetOptions;
   /** The clock; `Date.now()` by default. */
@@ -228,6 +249,7 @@ export const createDataHost = <S extends object>({
   files: fileOverrides,
   quickCheckMaxBytes = QUICK_CHECK_MAX_BYTES,
   crashCheckMaxBytes = CRASH_CHECK_MAX_BYTES,
+  encrypted = false,
   readSheet = {},
   now = () => Date.now(),
   texts: customTexts = {},
@@ -235,6 +257,9 @@ export const createDataHost = <S extends object>({
   const texts = { ...DATA_TEXTS.host, ...customTexts };
   const names = dataFileNames(databaseFile, fileOverrides);
   let db: Database | null = null;
+  /** The same database as `db` when the file is encrypted: what saves it. */
+  let vault: EncryptedDatabase | null = null;
+  let dataKey: DataKey | null = null;
   let engine: DataEngine | null = null;
   let dataDirectory = "";
   let backupDirectory = "";
@@ -260,13 +285,34 @@ export const createDataHost = <S extends object>({
   const safeAttachments = (source: Database): string[] =>
     attachments(source).filter(isSafeAttachment);
 
+  const requireKey = (): DataKey => {
+    if (dataKey === null)
+      throw new DataError(
+        DATA_TEXTS.encryption.keyMissing,
+        "ENCRYPTION_KEY_MISSING"
+      );
+    return dataKey;
+  };
+
+  /** Moves a restore's whole file into the database's empty place. */
+  const install = (): void => {
+    // An encrypted copy is never in place without the journal that follows it.
+    if (encrypted)
+      startJournal(
+        file(`${names.database}${JOURNAL_SUFFIX}`),
+        requireKey(),
+        copyIdOf(file(names.incoming))
+      ).abandon();
+    renameSync(file(names.incoming), file(names.database));
+  };
+
   /** A restore that a crash interrupted: finished if its file was whole, else dropped. */
   const settleRestore = (): void => {
     rmSync(file(names.incomingPartial), { force: true });
     if (!existsSync(file(names.incoming))) return;
     if (existsSync(file(names.database)))
       rmSync(file(names.incoming), { force: true });
-    else renameSync(file(names.incoming), file(names.database));
+    else install();
   };
 
   /**
@@ -277,8 +323,10 @@ export const createDataHost = <S extends object>({
    */
   const markCorrupt = (reason: string): void => {
     corruption = reason;
-    db?.close();
+    if (vault === null) db?.close();
+    else vault.discard();
     db = null;
+    vault = null;
     engine = null;
     try {
       writeFileSync(file(names.damageMarker), reason);
@@ -293,14 +341,16 @@ export const createDataHost = <S extends object>({
    */
   const assertWritable = (path: string): void => {
     accessSync(dataDirectory, constants.W_OK);
-    if (existsSync(path)) accessSync(path, constants.R_OK | constants.W_OK);
+    for (const own of encrypted ? [path, `${path}${JOURNAL_SUFFIX}`] : [path])
+      if (existsSync(own)) accessSync(own, constants.R_OK | constants.W_OK);
   };
 
   /** The copy before a migration; a copy cut short leaves nothing of itself behind. */
   const backUpBeforeMigrate = (
     from: number,
     to: number,
-    current: Database
+    current: Database,
+    copyTo: (path: string) => void = (path) => copyDatabaseTo(current, path)
   ): void => {
     mkdirSync(backupDirectory, { recursive: true, mode: PRIVATE_FOLDER });
     const copy = join(
@@ -311,7 +361,7 @@ export const createDataHost = <S extends object>({
     // A copy an earlier start left with the same name would make VACUUM INTO refuse.
     for (const leftover of leftovers) rmSync(leftover, { force: true });
     try {
-      copyDatabaseTo(current, copy);
+      copyTo(copy);
     } catch (error) {
       for (const leftover of leftovers) rmSync(leftover, { force: true });
       if (
@@ -341,14 +391,24 @@ export const createDataHost = <S extends object>({
     }
     const wasLeftOpen = existsSync(file(names.openMarker));
     let opened: Database;
+    let openedVault: EncryptedDatabase | null = null;
     try {
-      opened = openDatabase({
-        path,
-        migrations,
-        // A schema change is the riskiest write a program makes: keep the data it starts
-        // from, as one consistent copy (what sits in the WAL included).
-        beforeMigrate: backUpBeforeMigrate,
-      });
+      // A schema change is the riskiest write a program makes: keep the data it starts
+      // from, as one consistent copy (what sits in the WAL included).
+      if (encrypted) {
+        openedVault = openEncryptedDatabase({
+          path,
+          dataKey: requireKey(),
+          migrations,
+          beforeMigrate: backUpBeforeMigrate,
+        });
+        opened = openedVault;
+      } else
+        opened = openDatabase({
+          path,
+          migrations,
+          beforeMigrate: backUpBeforeMigrate,
+        });
       const size = statSync(path).size;
       if (
         size <= quickCheckMaxBytes ||
@@ -367,6 +427,7 @@ export const createDataHost = <S extends object>({
       return;
     }
     db = opened;
+    vault = openedVault;
     corruption = null;
     try {
       engine = createEngine({ db: opened, now, actor: () => actor });
@@ -400,11 +461,42 @@ export const createDataHost = <S extends object>({
   const close = (): void => {
     const current = db;
     if (current === null) return;
-    engine?.close?.();
-    current.close();
-    db = null;
-    engine = null;
+    try {
+      engine?.close?.();
+      current.close();
+    } finally {
+      // An encrypted file whose last save failed is closed all the same.
+      if (!current.raw.isOpen) {
+        db = null;
+        vault = null;
+        engine = null;
+      }
+    }
     rmSync(file(names.openMarker), { force: true });
+  };
+
+  /**
+   * Makes what a request wrote durable before it is answered (an encrypted file; SQLite does it
+   * itself for a plain one). When the disk refuses, memory holds work the user is told was not
+   * saved: the file is opened again as the disk has it.
+   */
+  const persist = (write: (current: EncryptedDatabase) => void): void => {
+    const current = vault;
+    if (current === null) return;
+    try {
+      write(current);
+    } catch (error) {
+      current.discard();
+      db = null;
+      vault = null;
+      engine = null;
+      try {
+        openOrRemember();
+      } catch {
+        // The next request answers why (`openFailure`).
+      }
+      throw error;
+    }
   };
 
   const requireDb = (): { db: Database; engine: DataEngine } => {
@@ -413,21 +505,46 @@ export const createDataHost = <S extends object>({
     return { db, engine };
   };
 
+  /** What lies beside the database file and belongs to it. */
+  const companions = encrypted ? [JOURNAL_SUFFIX] : ["-wal", "-shm"];
+
   const removeDatabaseFiles = (): void => {
-    for (const suffix of ["", "-wal", "-shm"])
+    for (const suffix of ["", ...companions])
       rmSync(file(`${names.database}${suffix}`), { force: true });
   };
 
   /** Keeps a damaged file (renamed) instead of deleting it: a specialist may still read it. */
   const setAsideDamaged = (): void => {
     const stamp = fileStamp(now());
-    for (const suffix of ["", "-wal", "-shm"]) {
+    for (const suffix of ["", ...companions]) {
       const name = `${names.database}${suffix}`;
       if (existsSync(file(name)))
         renameSync(file(name), file(`${name}.${names.damagedTag}-${stamp}`));
     }
     rmSync(file(names.openMarker), { force: true });
     rmSync(file(names.damageMarker), { force: true });
+  };
+
+  const removeCompanions = (): void => {
+    for (const suffix of companions)
+      rmSync(file(`${names.database}${suffix}`), { force: true });
+  };
+
+  /** Renames the sound file a restore replaces; an encrypted one keeps its journal's name. */
+  const setAsidePrevious = (): void => {
+    const previous = `${names.database}.${names.previousTag}-${fileStamp(now())}`;
+    const journal = file(`${names.database}${JOURNAL_SUFFIX}`);
+    if (encrypted && existsSync(journal)) {
+      // Copied, not moved: until the restore ends, the file still needs it where it is.
+      const kept = file(`${previous}${JOURNAL_SUFFIX}`);
+      try {
+        linkSync(journal, kept);
+      } catch {
+        // A file system without links (FAT).
+        copyFileSync(journal, kept);
+      }
+    }
+    renameSync(file(names.database), file(previous));
   };
 
   /**
@@ -437,7 +554,9 @@ export const createDataHost = <S extends object>({
   const probeCandidate = <T>(path: string, work: (probe: Database) => T): T => {
     let probe: Database;
     try {
-      probe = openDatabase({ path, migrations });
+      probe = encrypted
+        ? openEncryptedCopy(path, requireKey(), migrations)
+        : openDatabase({ path, migrations });
     } catch (error) {
       if (isCorruption(error)) throw damagedBackup();
       throw error;
@@ -473,24 +592,37 @@ export const createDataHost = <S extends object>({
       markCorrupt(messageOf(error));
     }
     rmSync(file(names.incomingPartial), { force: true });
-    copyFileSync(source, file(names.incomingPartial));
-    flush(file(names.incomingPartial));
+    const replaced = vault?.copyId() ?? null;
+    if (encrypted) {
+      const key = requireKey();
+      // Naming the copy it replaces lets the old journal be known as such after a crash.
+      resealCopy(source, key, file(names.incomingPartial), key, {
+        id: newFileId(),
+        previous: replaced,
+      });
+    } else {
+      copyFileSync(source, file(names.incomingPartial));
+      flush(file(names.incomingPartial));
+    }
     renameSync(file(names.incomingPartial), file(names.incoming));
     const wasDamaged = corruption !== null;
     // Closing checkpoints the write-ahead log into the file and removes it.
     close();
     if (wasDamaged) setAsideDamaged();
     else {
-      for (const suffix of ["-wal", "-shm"])
-        rmSync(file(`${names.database}${suffix}`), { force: true });
-      // No safety copy could be taken before the restore: the replaced file stays beside it.
-      if (keepPrevious && existsSync(file(names.database)))
-        renameSync(
-          file(names.database),
-          file(`${names.database}.${names.previousTag}-${fileStamp(now())}`)
-        );
+      if (!encrypted) removeCompanions();
+      // No safety copy could be taken before the restore: the replaced file stays beside it (so
+      // does an encrypted one this key does not open).
+      if (
+        existsSync(file(names.database)) &&
+        (keepPrevious ||
+          (encrypted && copyIdOf(file(names.database)) !== replaced))
+      )
+        setAsidePrevious();
     }
-    renameSync(file(names.incoming), file(names.database));
+    if (existsSync(file(names.database)))
+      renameSync(file(names.incoming), file(names.database));
+    else install();
     flush(dataDirectory);
     corruption = null;
     openOrRemember();
@@ -557,6 +689,7 @@ export const createDataHost = <S extends object>({
       case "init":
         close();
         corruption = null;
+        dataKey = request.dataKey ?? null;
         dataDirectory = request.dataDirectory;
         backupDirectory = request.backupDirectory;
         openOrRemember();
@@ -589,13 +722,20 @@ export const createDataHost = <S extends object>({
         rmSync(request.path, { force: true });
         try {
           assertCanWriteIn(dirname(request.path));
-          copyDatabaseTo(current, request.path);
+          if (vault === null) copyDatabaseTo(current, request.path);
+          else vault.exportTo(request.path);
         } catch (error) {
           // A copy cut short (a full disk) is not a backup: nothing of it stays.
           rmSync(request.path, { force: true });
           throw copyFailure(error, request.path, current.path);
         }
         restrict(request.path, PRIVATE_FILE);
+        // An encrypted copy was taken in this very request, so the open database is its snapshot.
+        if (vault !== null)
+          return {
+            manifest: manifestOf(current),
+            attachments: safeAttachments(current),
+          };
         // The manifest and the attachment list are read from the copy itself: one snapshot.
         return snapshotOf(request.path);
       }
@@ -603,6 +743,9 @@ export const createDataHost = <S extends object>({
         replaceWith(request.path, request.keepPrevious === true);
         return manifest();
       case "reset":
+        // An encrypted file this key did not open may open with another: it is never deleted.
+        if (encrypted && vault === null && corruption === null)
+          corruption = texts.corrupt;
         close();
         if (corruption !== null) setAsideDamaged();
         else removeDatabaseFiles();
@@ -678,7 +821,13 @@ export const createDataHost = <S extends object>({
   const answer = (id: number, request: DataRequest): DataReply => {
     try {
       actor = request.type === "op" ? (request.actorId ?? null) : null;
-      const result = handle(request);
+      let result: unknown;
+      try {
+        result = handle(request);
+      } finally {
+        // What a failed op had committed before it failed stays, as in a plain file.
+        persist((current) => current.save());
+      }
       // An op answers at once; a promise cannot cross the port (it would end the process) and
       // its rejection must not either. Main logs the INTERNAL answer's details.
       if (isThenable(result)) {
@@ -703,7 +852,8 @@ export const createDataHost = <S extends object>({
   ): Promise<DataReply> => {
     const current = db;
     // Not open (a damaged file is closed too): the plain answer says why.
-    if (current === null) return answer(id, request);
+    // An encrypted database is in this process's memory; no other thread could copy it.
+    if (current === null || vault !== null) return answer(id, request);
     rmSync(request.path, { force: true });
     try {
       assertCanWriteIn(dirname(request.path));
@@ -727,6 +877,11 @@ export const createDataHost = <S extends object>({
     answerCopy,
     close,
     rest: () => {
+      try {
+        persist((current) => current.compact());
+      } catch {
+        // Every change is in the journal already; the next rest tries again.
+      }
       if (db !== null) relieveMemory(db);
       // A full collection that also gives the heap's free pages back (`--expose-gc`).
       (

@@ -68,7 +68,7 @@ const PRAGMAS = [
 ];
 
 /** The helpers over a raw connection. */
-const wrap = (raw: DatabaseSync, path: string): Database => {
+export const wrap = (raw: DatabaseSync, path: string): Database => {
   const cache = new Map<string, StatementSync>();
   const prepare = (sql: string): StatementSync => {
     let statement = cache.get(sql);
@@ -134,7 +134,9 @@ const wrap = (raw: DatabaseSync, path: string): Database => {
   };
 };
 
-const assertMigrationsOrdered = (migrations: readonly Migration[]): void => {
+export const assertMigrationsOrdered = (
+  migrations: readonly Migration[]
+): void => {
   migrations.forEach((migration, index) => {
     if (migration.version !== index + 1) {
       throw new Error(
@@ -152,7 +154,7 @@ export const schemaVersion = (db: Database): number =>
     }
   ).user_version;
 
-const migrate = (
+export const migrate = (
   db: Database,
   migrations: readonly Migration[],
   beforeMigrate: OpenOptions["beforeMigrate"]
