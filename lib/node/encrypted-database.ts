@@ -48,6 +48,11 @@ type EncryptedDatabase = Database & {
    * the disk: `discard` this database and open the file again.
    */
   readonly save: () => void;
+  /**
+   * Writes the whole database again now, without anything destroyed records left behind; outside
+   * a transaction. When it throws, `save` throws the same, and the file is opened again.
+   */
+  readonly writeCopy: () => void;
   /** Writes the whole database again once the journal has grown large (at rest). */
   readonly compact: () => void;
   /** Writes one encrypted file that opens on its own (a backup's copy). */
@@ -207,8 +212,12 @@ const shapeOf = (raw: DatabaseSync): string =>
     )
     .join(":");
 
-/** A destroyed record's words leave the search indexes with it: merging drops deleted entries. */
-const cleanSearchIndexes = (raw: DatabaseSync): void => {
+/**
+ * Takes what destroyed records left: their words in the search indexes, which go when an index's
+ * segments are merged into one, then the copies SQLite leaves in a page's free space when it
+ * splits one, which `secure_delete` does not reach and only writing the pages anew removes.
+ */
+const eraseTraces = (raw: DatabaseSync): void => {
   const tables = raw
     .prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'table'")
     .all() as { name: string; sql: string }[];
@@ -217,6 +226,7 @@ const cleanSearchIndexes = (raw: DatabaseSync): void => {
       raw.exec(
         `INSERT INTO ${quoted(name)} (${quoted(name)}) VALUES ('optimize')`
       );
+  raw.exec("VACUUM");
 };
 
 /** The database's size and how many rows this connection has changed so far. */
@@ -375,11 +385,26 @@ export const openEncryptedDatabase = ({
     recordAgain();
   };
 
+  let failure: { error: unknown } | null = null;
+  const writeCopyNow = (): void => {
+    if (raw.isTransaction)
+      throw new TypeError("writeCopy: call it outside a transaction");
+    try {
+      eraseTraces(raw);
+      writeWhole();
+    } catch (error) {
+      failure = { error };
+      throw error;
+    }
+  };
+
   const save = (): void => {
+    // A copy that failed half way leaves the files behind memory.
+    if (failure !== null) throw failure.error;
     // An open transaction is not committed: nothing to keep yet.
     if (raw.isTransaction) return;
     const { purge, unrecorded } = watch.seen;
-    if (purge) cleanSearchIndexes(raw);
+    if (purge) eraseTraces(raw);
     const { bytes, changed } = measure(raw);
     // Only growth is refused, so a full program can still read, export and delete.
     if (bytes > maxBytes && bytes > saved.bytes)
@@ -414,6 +439,7 @@ export const openEncryptedDatabase = ({
     ...base,
     copyId: () => files.id,
     save,
+    writeCopy: writeCopyNow,
     compact: () => {
       const size = files.journal.size();
       if (size <= JOURNAL_REST_BYTES) return;

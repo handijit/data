@@ -8,10 +8,10 @@ import { brotliCompressSync, gzipSync } from "node:zlib";
 const BUDGETS = {
   "build/index.mjs": 26_000,
   // 2.7: the encrypted data file, its key and its recovery code (36.4 kB measured).
-  "build/node.mjs": 37_500,
+  "build/node.mjs": 38_250,
   // 2.6: the journal's relink and the sample series' rule on top of 2.4's SVG logo check and
   // the logo table's sixth step (38.23 kB measured).
-  "build/sqlite.mjs": 38_750,
+  "build/sqlite.mjs": 40_000,
   "build/sheet.mjs": 20_500,
   "build/electron.mjs": 3_700,
 };

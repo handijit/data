@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import { canonicalJson } from "../../lib/index";
 import { createJournal, GENESIS_HASH, sha256Hex } from "../../lib/sqlite";
-import { entryHash, jsonValue } from "../../lib/sqlite/journal";
+import { jsonValue } from "../../lib/sqlite/journal";
 import type { StoredEntry } from "../../lib/sqlite/journal";
 import { openDb } from "../support/sqlite-fixtures";
 
@@ -46,6 +46,8 @@ describe("createJournal: append", () => {
       hash: first.hash,
     });
     const changes = canonicalJson({ name: [null, "Kalem"] });
+    const { salt } = row(db, 1);
+    expect(salt).toMatch(/^[0-9a-f]{32}$/);
     expect(first.hash).toBe(
       sha256Hex(
         `${GENESIS_HASH}\n${canonicalJson({
@@ -57,8 +59,9 @@ describe("createJournal: append", () => {
           row_id: "r1",
           op: "insert",
           version: 1,
-          changes: sha256Hex(changes),
-          reason: null,
+          content: sha256Hex(
+            `${String(salt)}\n${canonicalJson({ changes, reason: null })}`
+          ),
         })}`
       )
     );
@@ -303,10 +306,18 @@ describe("createJournal: redact", () => {
       op: "update",
       version: 2,
       changes: { name: ["Ayşe", "Ayşe Işık"] },
+      reason: "Ayşe Hanım aradı",
     });
-    const original = row(db, 1).changes;
+    const { salt, changes: original } = row(db, 1);
     expect(journal.redact("shop_item", "r1")).toBe(2);
-    expect(row(db, 1).changes).toBe(`{"$redacted":"${sha256Hex(original)}"}`);
+    expect(row(db, 1)).toMatchObject({
+      changes: `{"$redacted":"${sha256Hex(`${String(salt)}\n${canonicalJson({ changes: original, reason: null })}`)}"}`,
+      salt: "",
+    });
+    expect(row(db, 3).reason).toBeNull();
+    expect(
+      JSON.stringify(db.prepare("SELECT * FROM data_journal").all())
+    ).not.toMatch(/Ayşe|Hanım/);
     expect(journal.read({ rowId: "r1" })[1]?.changes).toEqual({
       $redacted: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
     });
@@ -318,25 +329,121 @@ describe("createJournal: redact", () => {
     expect(journal.verify()).toMatchObject({ ok: true, count: 3 });
   });
 
-  test("should hash a redacted entry by the digest it keeps", () => {
-    const entry: Omit<StoredEntry, "hash"> = {
-      seq: 1,
-      at: "2026-11-12T10:00:00.000Z",
-      actor_user_id: null,
-      actor_node_id: NODE,
-      table_name: "t",
-      row_id: "r",
+  /** The chain an earlier version wrote: no salts, plain digests of the changes. */
+  const earlier = () => {
+    const opened = setup();
+    const { db } = opened;
+    const insert = db.prepare(
+      `INSERT INTO data_journal (seq, at, actor_user_id, actor_node_id, table_name, row_id, op, version, changes, reason, prev_hash, hash)
+       VALUES (?, ?, NULL, ?, 'party_contact', ?, 'update', 1, ?, ?, ?, ?)`
+    );
+    let previous = GENESIS_HASH;
+    const add = (rowId: string, changes: string, reason: string | null) => {
+      const seq = opened.journal.lastSeq() + 1;
+      const at = new Date(Date.UTC(2026, 10, 1, 0, 0, seq)).toISOString();
+      const digest =
+        /^\{"\$redacted":"(.*)"\}$/.exec(changes)?.[1] ?? sha256Hex(changes);
+      const hash = sha256Hex(
+        `${previous}\n${canonicalJson({
+          seq,
+          at,
+          actor_user_id: null,
+          actor_node_id: NODE,
+          table_name: "party_contact",
+          row_id: rowId,
+          op: "update",
+          version: 1,
+          changes: digest,
+          reason,
+        })}`
+      );
+      insert.run(seq, at, NODE, rowId, changes, reason, previous, hash);
+      previous = hash;
+      return { digest, hash };
+    };
+    return { ...opened, add };
+  };
+  const stored = (db: ReturnType<typeof openDb>): string =>
+    JSON.stringify(db.prepare("SELECT * FROM data_journal").all());
+
+  test("should write an earlier version's chain anew once, leaving nothing to test a guess against", () => {
+    const { db, journal, add } = earlier();
+    const phone = add("p1", '{"phone":[null,"5321112233"]}', "Ayşe aradı");
+    const other = add("p2", '{"phone":[null,"5329998877"]}', "Kalan sebep");
+    // Redacted by the earlier version: its digest tells a short value to whoever guesses.
+    const guessable = sha256Hex('{"phone":[null,"5320000000"]}');
+    const redacted = add("p3", `{"$redacted":"${guessable}"}`, null);
+    // A long file: the rewriting pages through it.
+    db.exec("BEGIN");
+    for (let n = 0; n < 1000; n += 1) add("p4", "{}", null);
+    db.exec("COMMIT");
+    journal.append({
+      table: "party_contact",
+      rowId: "p5",
       op: "insert",
       version: 1,
-      changes: '{"a":1}',
-      reason: null,
-      prev_hash: GENESIS_HASH,
-    };
-    expect(
-      entryHash({
-        ...entry,
-        changes: `{"$redacted":"${sha256Hex('{"a":1}')}"}`,
-      })
-    ).toBe(entryHash(entry));
+      changes: { name: [null, "Yeni"] },
+    });
+    expect(journal.verify()).toMatchObject({ ok: true, count: 1004 });
+
+    expect(journal.redact("party_contact", "p1")).toBe(1);
+    expect(journal.verify()).toMatchObject({ ok: true, count: 1005 });
+    expect(journal.read({ rowId: "p2" })[0]).toMatchObject({
+      changes: { phone: [null, "5329998877"] },
+      reason: "Kalan sebep",
+    });
+    const text = stored(db);
+    for (const trace of [
+      "5321112233",
+      "Ayşe",
+      phone.digest,
+      phone.hash,
+      other.hash,
+      guessable,
+      redacted.hash,
+    ])
+      expect(text).not.toContain(trace);
+    expect(journal.read({ table: "data_journal" })).toMatchObject([
+      {
+        op: "event",
+        actorUserId: null,
+        changes: { event: "data.journal_resealed", count: 1004 },
+      },
+    ]);
+    // Once: the next redaction finds salts everywhere.
+    expect(journal.redact("party_contact", "p3")).toBe(0);
+    expect(journal.redact("party_contact", "p2")).toBe(1);
+    expect(journal.read({ table: "data_journal" })).toHaveLength(1);
+    expect(journal.verify()).toMatchObject({ ok: true });
+  });
+
+  test("should leave a chain someone broke broken at the same entry", () => {
+    for (const [change, problem, seq] of [
+      ["UPDATE data_journal SET reason = 'el ile' WHERE seq = 2", "hash", 2],
+      ["DELETE FROM data_journal WHERE seq = 2", "link", 3],
+    ] as const) {
+      const { db, journal, add } = earlier();
+      for (const id of ["p1", "p2", "p3", "p1"]) add(id, "{}", null);
+      db.exec(change);
+      expect(journal.verify()).toEqual({ ok: false, seq, problem });
+      journal.redact("party_contact", "p1");
+      expect(journal.verify()).toEqual({ ok: false, seq, problem });
+    }
+  });
+
+  test("should not take an edited redacted entry for whole", () => {
+    const { db, journal } = setup();
+    journal.append({
+      table: "t",
+      rowId: "r",
+      op: "insert",
+      version: 1,
+      changes: { a: 1 },
+      reason: "x",
+    });
+    journal.redact("t", "r");
+    expect(journal.verify().ok).toBe(true);
+    db.exec("UPDATE data_journal SET reason = 'sonradan'");
+    expect(journal.verify()).toEqual({ ok: false, seq: 1, problem: "hash" });
   });
 });

@@ -5,7 +5,7 @@ import type { SqlConnection } from "./connection";
 import { identifier } from "./connection";
 import type { DataContext } from "./context";
 import type { StoredEntry } from "./journal";
-import { entryHash, GENESIS_HASH, jsonValue } from "./journal";
+import { entryHash, GENESIS_HASH, jsonValue, newSalt } from "./journal";
 import type { LegacyTime } from "./legacy-id";
 import { toTime } from "./legacy-id";
 
@@ -112,8 +112,8 @@ function* auditPages(
   }
 }
 
-const INSERT = `INSERT INTO data_journal (seq, at, actor_user_id, actor_node_id, table_name, row_id, op, version, changes, reason, prev_hash, hash)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const INSERT = `INSERT INTO data_journal (seq, at, actor_user_id, actor_node_id, table_name, row_id, op, version, changes, reason, prev_hash, hash, salt)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 /**
  * Brings a 1.x `audit_log` into the change journal (data contract §10.2): each row, in old id
@@ -214,6 +214,7 @@ export const importLegacyJournal = (
         ),
         reason: null,
         prev_hash: previousHash,
+        salt: newSalt(),
       };
       previousHash = entryHash(entry);
       insert.run(
@@ -228,7 +229,8 @@ export const importLegacyJournal = (
         entry.changes,
         entry.reason,
         entry.prev_hash,
-        previousHash
+        previousHash,
+        entry.salt
       );
     }
     const count = seq;
@@ -259,6 +261,7 @@ export const importLegacyJournal = (
             changes: stored.changes,
             reason: stored.reason,
             prev_hash: previousHash,
+            salt: stored.salt,
           };
           previousHash = entryHash(entry);
           move.run(

@@ -94,6 +94,7 @@ export const DATA_TABLES = /* @__PURE__ */ Object.freeze({
       reason: { type: "text", nullable: true },
       prev_hash: { type: "hash" },
       hash: { type: "hash" },
+      salt: { type: "text", nullable: true },
     },
     key: ["seq"],
     description:

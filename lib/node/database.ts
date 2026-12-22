@@ -1,6 +1,7 @@
 import {
   DatabaseSync,
   type SQLInputValue,
+  type StatementResultingChanges,
   type StatementSync,
 } from "node:sqlite";
 
@@ -120,7 +121,16 @@ export const wrap = (raw: DatabaseSync, path: string): Database => {
     get: <T>(sql: string, ...params: SQLInputValue[]) =>
       prepare(sql).get(...params) as T | undefined,
     run: (sql, ...params) => {
-      const result = prepare(sql).run(...params);
+      const statement = prepare(sql);
+      // FTS5 may leave the connection's last rowid at an id of its own past 2^53, which
+      // node:sqlite refuses to report as a number.
+      statement.setReadBigInts(true);
+      let result: StatementResultingChanges;
+      try {
+        result = statement.run(...params);
+      } finally {
+        statement.setReadBigInts(false);
+      }
       return {
         changes: Number(result.changes),
         lastId: Number(result.lastInsertRowid),

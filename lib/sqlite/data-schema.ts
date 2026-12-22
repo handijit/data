@@ -177,6 +177,12 @@ ALTER TABLE data_company ADD COLUMN first_name TEXT;
 ALTER TABLE data_company ADD COLUMN last_name TEXT;
 `;
 
+// 2.8.0: what a journal entry says is hashed with a random salt of its own, so nothing left after
+// a redaction tells it, not even to someone who guesses. NULL: an entry of an earlier version.
+const V8 = `
+ALTER TABLE data_journal ADD COLUMN salt TEXT;
+`;
+
 /** The steps of `@handijitcom/data`'s own tables (`DATA_TABLES`), for `migrateModule`. */
 export const DATA_SCHEMA_STEPS: readonly string[] = [
   V1,
@@ -186,6 +192,7 @@ export const DATA_SCHEMA_STEPS: readonly string[] = [
   V5,
   V6,
   V7,
+  V8,
 ];
 
 /**

@@ -12,6 +12,19 @@ import { identifier } from "./connection";
 import type { DataContext, WriteEvent } from "./context";
 import { markSampleRow } from "./sample-marks";
 
+/** The `search` column's text of a row: its search fields, folded. */
+export const searchTextOf = (
+  table: TableDefinition,
+  row: Readonly<Record<string, unknown>>
+): string =>
+  searchText(
+    ...table.search.map((column) =>
+      row[column] === null || row[column] === undefined
+        ? null
+        : String(row[column])
+    )
+  );
+
 /** Which rows a read returns: live ones (the default), all, or only soft-deleted ones (the bin). */
 export type DeletedFilter = "exclude" | "include" | "only";
 
@@ -217,13 +230,7 @@ export const createStore = <R extends Row = Row>(
   const sqlOf = (value: unknown, column: string): SqlValue =>
     toSql(value, column, (columns[column] as { type: string }).type);
   const searchOf = (row: Readonly<Record<string, unknown>>): string =>
-    searchText(
-      ...table.search.map((column) =>
-        row[column] === null || row[column] === undefined
-          ? null
-          : String(row[column])
-      )
-    );
+    searchTextOf(table, row);
 
   const readRaw = (id: string): Record<string, unknown> | undefined =>
     db.prepare(`SELECT * FROM ${name} WHERE id = ?`).get(id) as

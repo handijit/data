@@ -797,7 +797,7 @@ const merged = mergeRows({
 });
 // merged.conflicts → sync_conflict; never a silent loss
 
-purgeRecord(context, { table: CARI_CONTACT, id, reason: "KVKK" }); // row, journal values, tombstone
+purgeRecord(context, { table: CARI_CONTACT, id, reason: "KVKK" }); // row, journal values and reasons, tombstone
 ```
 
 ### Companies, the watched folder, sample data
@@ -835,7 +835,7 @@ removeSampleData(context, registry); // only the marked rows, references first; 
 | --------------------- | ------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | `data_company`        | main (one row)      | yes    | The company the file is: name, legal name, tax office and number, address with its district, province and postal code, a sole proprietor's first and last name, phone, e-mail, logo, `time_zone` (`Europe/Istanbul`), `base_currency` (`TRY`) | `firma` (no `firma_id` anywhere)                     |
 | `data_node`           | auxiliary           | no     | This installation: `node_id`, `created_at`, `origin` (`new`, `restored`, `moved`, `branch_copy`), `restored_from_backup`, `number_prefix`                                                                                                     | `data_node`                                          |
-| `data_journal`        | auxiliary           | no     | The audit trail: `seq`, `at`, `actor_user_id`, `actor_node_id`, `table_name`, `row_id`, `op`, `version`, `changes`, `reason`, `prev_hash`, `hash`                                                                                             | `data_journal`                                       |
+| `data_journal`        | auxiliary           | no     | The audit trail: `seq`, `at`, `actor_user_id`, `actor_node_id`, `table_name`, `row_id`, `op`, `version`, `changes`, `reason`, `prev_hash`, `hash`, `salt`                                                                                     | `data_journal`                                       |
 | `data_merge_map`      | ledger              | yes    | Merged records: `table_name`, `old_id`, `new_id`                                                                                                                                                                                              | `data_merge_map`                                     |
 | `data_tombstone`      | ledger              | yes    | Destroyed records: `table_name`, `row_id`, `purged_at`                                                                                                                                                                                        | `data_tombstone`                                     |
 | `data_sample`         | auxiliary           | no     | Sample rows: `table_name`, `row_id`                                                                                                                                                                                                           | `data_sample`                                        |
@@ -878,16 +878,25 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
   never deleted; without a safety backup the replaced file stays as `.onceki-<time>`. The
   service asks for the current manifest only to decide on the safety backup: a host that
   cannot answer it does not block the restore.
+- **A backup brings destroyed records back.** With `onRestored(engine, { at, destroyed, complete })`
+  the host names, after a restore, every `purge` entry of the replaced data that the restored data
+  does not have: destroy those records again. The note is kept beside the data
+  (`veri.db.geri-yuklendi`, encrypted for an encrypted file) until the call has returned, so a program
+  that stopped is told at its next start. `complete: false`: the replaced file was damaged and its
+  disposals are unknown. On another computer nothing is known of disposals after the backup.
 - **An encrypted file** (`encrypted: true`):
   - A request's changes (a SQLite session's changeset) are appended to the journal and synced before
     it is answered. When the disk refuses, the request fails (`DISK_FULL`) and the file is opened
-    again as the disk has it, so memory never shows work that was not saved. Writes outside a
-    request (a timer) wait for the next one: an engine writes in its operations.
+    again as the disk has it, so memory never shows work that was not saved. What an
+    engine writes after its answer (a step it awaited) is saved with the next request or at rest.
   - A new copy is written instead of a journal record for what a session does not record (a schema
     change, a table without a primary key, a `NULL` key), for a request of more than 100,000 rows or
     256 MB, once the journal passes 256 MB (16 MB and a tenth of the database at rest), and after a
-    `purge` entry in `data_journal`: the destroyed values are then in no file, and the search
-    indexes are merged so that they drop its words too. Earlier backups keep what they held.
+    `purge` entry in `data_journal`. After a `purge` the search indexes are merged and every page is
+    written anew (`VACUUM`) first, so the destroyed values are in no file. Tables whose rowid
+    something keeps need a primary key: `VACUUM` may renumber the others.
+  - `writeCopy()` in the engine's context does the same on demand, outside a transaction, and has
+    reached the disk when it returns: call it when a disposal ends (`afterPurge`).
   - The copy and the journal are replaced by renames of whole, synced files, and a copy names the one
     it replaced, so a stop at any moment leaves one matching pair. A last record cut while it was
     written (never answered) is dropped at the next start. Any other break is damage
@@ -942,9 +951,11 @@ Common columns, as everywhere: `id` (UUIDv7), `version` (`surum`), `created_at`
   only grow even when the computer's clock is turned back; ids from `newId` only grow within
   a process (the 12-bit counter borrows the next millisecond).
 - **Journal**: each entry's hash is `SHA-256(prev_hash + "\n" + canonical JSON of the entry)`,
-  where the changes count by their own SHA-256; `redact` replaces a disposed row's changes
-  with `{"$redacted": <that digest>}`, so `verify` still passes. The first entry follows
-  `GENESIS_HASH` (64 zeros).
+  where the changes and the reason count by one SHA-256 over them and the entry's random `salt`.
+  `redact` replaces a disposed row's changes with `{"$redacted": <that digest>}`, empties the reason
+  and drops the salt: `verify` still passes and no guess can be tested. Entries without a salt (an
+  earlier version's) are rewritten once, at the first redaction of one of them. The first entry
+  follows `GENESIS_HASH` (64 zeros).
 - **Module migration**: `<name>_schema (id = 1, version)`, one row per module.
 - **Series**: `INSERT … ON CONFLICT DO UPDATE SET value = value + 1 RETURNING value` in the
   caller's transaction: a failed write gives its number back. The node's `number_prefix` comes

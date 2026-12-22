@@ -62,7 +62,9 @@ import type {
   DataFileNames,
   DataHost,
   DataHostOptions,
+  DestroyedRecord,
   EngineContext,
+  RestoredData,
 } from "./node/data-host";
 import {
   checkIntegrity,
@@ -170,7 +172,9 @@ export type {
   DataHost,
   DataHostOptions,
   DataRequester,
+  DestroyedRecord,
   EngineContext,
+  RestoredData,
   KeyVault,
   LegacyAttachment,
   Migration,

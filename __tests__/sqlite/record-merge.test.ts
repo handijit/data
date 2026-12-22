@@ -214,7 +214,7 @@ describe("purgeRecord", () => {
     const { context, db, clock } = openShop();
     const items = createStore<Rec>(context, ITEM);
     const row = items.insert(item("A", { name: "Ayşe Işık", pin: "1234" }));
-    items.update(row.id, 1, { note: "Kişisel not" });
+    items.update(row.id, 1, { note: "Kişisel not" }, { reason: "Ayşe istedi" });
     clock.time += 1000;
     purgeRecord(context, { table: ITEM, id: row.id, reason: "KVKK" });
     expect(items.get(row.id, { deleted: true })).toBeUndefined();
@@ -256,8 +256,15 @@ describe("purgeRecord", () => {
     expect(items.get(row.id)).toMatchObject({
       name: "Silinmiş kişi",
       pin: null,
-      version: 1,
+      version: 2,
+      search: expect.not.stringContaining("ayse") as unknown,
+      updated_at: "2026-11-12T10:00:00.002Z",
     });
+    // A form opened before cannot bring the old values back, nor a search find them.
+    expect(() => items.update(row.id, 1, { name: "Ayşe" })).toThrow(
+      expect.objectContaining({ code: "VERSION_CONFLICT" })
+    );
+    expect(JSON.stringify(items.get(row.id))).toContain("silinmis");
     expect(context.journal.read({ rowId: row.id }).at(-1)?.changes).toEqual({
       anonymized: ["name", "pin"],
     });
@@ -268,6 +275,25 @@ describe("purgeRecord", () => {
         }
       ).n
     ).toBe(1);
+  });
+
+  test("should anonymize a row without common columns, and take a row already gone", () => {
+    const { context, db } = openShop();
+    db.exec("INSERT INTO shop_queue (key, label) VALUES (3, 'Ayşe')");
+    purgeRecord(context, {
+      table: QUEUE,
+      id: "3",
+      anonymize: { label: "Silinmiş" },
+    });
+    expect(db.prepare("SELECT label FROM shop_queue").all()).toEqual([
+      { label: "Silinmiş" },
+    ]);
+    purgeRecord(context, {
+      table: ITEM,
+      id: "yok",
+      anonymize: { name: "Silinmiş" },
+    });
+    expect(context.journal.read({ rowId: "yok" })).toHaveLength(1);
   });
 
   test("should refuse an unknown column and an empty anonymize", () => {

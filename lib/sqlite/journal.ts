@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { randomBytes } from "node:crypto";
 
 import { canonicalJson } from "@handijitcom/data";
 import type { JsonValue } from "@handijitcom/data";
@@ -80,9 +81,11 @@ export type Journal = {
   /** Recomputes the chain from the first entry; reports the first break. */
   verify: () => JournalVerification;
   /**
-   * Removes the values of one row's entries (KVKK disposal, data contract §9.5): each entry's
-   * changes become `{"$redacted": <their digest>}`, so the chain still verifies. Answers how
-   * many entries it redacted.
+   * Removes the values and the reasons of one row's entries (KVKK disposal, data contract §9.5):
+   * each entry's changes become `{"$redacted": <digest>}` and its reason null, and the chain still
+   * verifies. The digest was salted and the salt goes too, so a short value cannot be guessed from
+   * it. A chain an earlier version began had no salts: the first redaction of such a row writes the
+   * chain anew once (a `data.journal_resealed` event says so). Answers how many it redacted.
    */
   redact: (table: string, rowId: string) => number;
 };
@@ -105,6 +108,8 @@ export type StoredEntry = {
   reason: string | null;
   prev_hash: string;
   hash: string;
+  /** Null: an entry of an earlier version; empty: a redacted one. */
+  salt: string | null;
 };
 
 /** A value as the journal can hold it in JSON: bytes as base64, big integers as text. */
@@ -132,9 +137,35 @@ const REDACTED = /^\{"\$redacted":"([0-9a-f]{64})"\}$/;
 const changesDigest = (changes: string): string =>
   REDACTED.exec(changes)?.[1] ?? sha256Hex(changes);
 
-/** The chain hash of an entry: the one before it and its fields with its changes' digest. */
-export const entryHash = (entry: Omit<StoredEntry, "hash">): string =>
-  sha256Hex(
+/** The digest of a salted entry's changes and reason together, or the one a redaction kept. */
+const contentDigest = ({
+  salt,
+  changes,
+  reason,
+}: Pick<StoredEntry, "salt" | "changes" | "reason">): string =>
+  (salt === "" && reason === null ? REDACTED.exec(changes)?.[1] : undefined) ??
+  sha256Hex(`${String(salt)}\n${canonicalJson({ changes, reason })}`);
+
+/** The salt of a new entry. */
+export const newSalt = (): string => randomBytes(16).toString("hex");
+
+/** The chain hash of an entry: the one before it and its fields with its content's digest. */
+export const entryHash = (entry: Omit<StoredEntry, "hash">): string => {
+  if (entry.salt !== null)
+    return sha256Hex(
+      `${entry.prev_hash}\n${canonicalJson({
+        seq: entry.seq,
+        at: entry.at,
+        actor_user_id: entry.actor_user_id,
+        actor_node_id: entry.actor_node_id,
+        table_name: entry.table_name,
+        row_id: entry.row_id,
+        op: entry.op,
+        version: entry.version,
+        content: contentDigest(entry),
+      })}`
+    );
+  return sha256Hex(
     `${entry.prev_hash}\n${canonicalJson({
       seq: entry.seq,
       at: entry.at,
@@ -148,6 +179,53 @@ export const entryHash = (entry: Omit<StoredEntry, "hash">): string =>
       reason: entry.reason,
     })}`
   );
+};
+
+/** The journal event a reseal is recorded by, and the row it names: the chain itself. */
+export const RESEALED_EVENT = "data.journal_resealed";
+const CHAIN_ROW = "chain-salt";
+
+/**
+ * Writes an earlier version's chain anew with salted digests; redacted entries get one nobody
+ * can test a guess against. A chain that was broken stays broken at the same entry: an edited
+ * one gets a hash no entry can have, a wrong link is kept.
+ */
+const reseal = (db: SqlConnection): number => {
+  const page = db.prepare(
+    "SELECT * FROM data_journal WHERE seq > ? ORDER BY seq LIMIT ?"
+  );
+  const update = db.prepare(
+    "UPDATE data_journal SET changes = ?, prev_hash = ?, hash = ?, salt = ? WHERE seq = ?"
+  );
+  let before = GENESIS_HASH;
+  let after = GENESIS_HASH;
+  let count = 0;
+  for (let from = 0; ;) {
+    const rows = page.all(from, PAGE) as StoredEntry[];
+    for (const { hash, ...row } of rows) {
+      const salt = newSalt();
+      const redacted = REDACTED.test(row.changes);
+      const next = {
+        ...row,
+        ...(row.salt !== null
+          ? {}
+          : redacted
+            ? {
+                changes: `{"$redacted":"${sha256Hex(`${salt}\n${row.changes}`)}"}`,
+                salt: "",
+              }
+            : { salt }),
+        prev_hash: row.prev_hash === before ? after : row.prev_hash,
+      };
+      before = hash;
+      after = entryHash(row) === hash ? entryHash(next) : GENESIS_HASH;
+      update.run(next.changes, next.prev_hash, after, next.salt, row.seq);
+      from = row.seq;
+      count += 1;
+    }
+    if (rows.length < PAGE) return count;
+  }
+};
 
 const toEntry = (row: StoredEntry): JournalEntry => ({
   seq: row.seq,
@@ -169,7 +247,9 @@ const toEntry = (row: StoredEntry): JournalEntry => ({
  * field of which row and when, each entry carrying the SHA-256 of the one before, so a removed
  * or edited entry breaks the chain and `verify` names where. One chain per file: approval
  * events and the audit screen use it too. Business history is not written here; it is the owner
- * package's ledger table (catalog Ç39). Each entry's hash covers the digest of its changes, so `redact` can take a disposed record's values out and the chain holds.
+ * package's ledger table (catalog Ç39). Each entry's hash covers a salted
+ * digest of its changes and reason, so `redact` can take a disposed record's out and the chain
+ * holds.
  */
 export const createJournal = (
   db: SqlConnection,
@@ -204,11 +284,12 @@ export const createJournal = (
       ),
       reason: input.reason ?? null,
       prev_hash: previous.hash,
+      salt: newSalt(),
     };
     const stored: StoredEntry = { ...entry, hash: entryHash(entry) };
     db.prepare(
-      `INSERT INTO data_journal (seq, at, actor_user_id, actor_node_id, table_name, row_id, op, version, changes, reason, prev_hash, hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO data_journal (seq, at, actor_user_id, actor_node_id, table_name, row_id, op, version, changes, reason, prev_hash, hash, salt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       stored.seq,
       stored.at,
@@ -221,7 +302,8 @@ export const createJournal = (
       stored.changes,
       stored.reason,
       stored.prev_hash,
-      stored.hash
+      stored.hash,
+      stored.salt
     );
     return toEntry(stored);
   };
@@ -280,21 +362,32 @@ export const createJournal = (
       })),
     lastSeq: () => last().seq,
     redact: (table, rowId) => {
-      const rows = db
-        .prepare(
-          "SELECT seq, changes FROM data_journal WHERE table_name = ? AND row_id = ? ORDER BY seq"
-        )
-        .all(table, rowId) as { seq: number; changes: string }[];
-      let count = 0;
-      for (const row of rows) {
-        if (REDACTED.test(row.changes)) continue;
-        db.prepare("UPDATE data_journal SET changes = ? WHERE seq = ?").run(
-          `{"$redacted":"${sha256Hex(row.changes)}"}`,
-          row.seq
-        );
-        count += 1;
+      const read = (): StoredEntry[] =>
+        db
+          .prepare(
+            "SELECT * FROM data_journal WHERE table_name = ? AND row_id = ? ORDER BY seq"
+          )
+          .all(table, rowId) as StoredEntry[];
+      let rows = read();
+      if (rows.some((row) => row.salt === null)) {
+        const count = reseal(db);
+        append({
+          table: "data_journal",
+          rowId: CHAIN_ROW,
+          op: "event",
+          version: null,
+          changes: { event: RESEALED_EVENT, count },
+          actorUserId: null,
+        });
+        rows = read();
       }
-      return count;
+      const update = db.prepare(
+        "UPDATE data_journal SET changes = ?, reason = NULL, salt = '' WHERE seq = ?"
+      );
+      const open = rows.filter((row) => row.salt !== "");
+      for (const row of open)
+        update.run(`{"$redacted":"${contentDigest(row)}"}`, row.seq);
+      return open.length;
     },
     verify: () => {
       let previousHash = GENESIS_HASH;

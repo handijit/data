@@ -5,6 +5,7 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   statSync,
@@ -55,7 +56,9 @@ import {
   copyIdOf,
   JOURNAL_SUFFIX,
   newFileId,
+  openSealedFile,
   resealCopy,
+  sealFile,
   startJournal,
 } from "./encrypted-file";
 import {
@@ -75,6 +78,25 @@ type EngineContext = {
   now: () => number;
   /** The user the request being answered runs for (an audit log names them); null if none. */
   actor: () => string | number | null;
+  /**
+   * Writes an encrypted file whole now, so that nothing of destroyed records is left in it: call
+   * it once a disposal's transaction has ended (`afterPurge`). It has reached the disk when it
+   * returns, and throws when it could not. A plain file: nothing to do.
+   */
+  writeCopy: () => void;
+};
+
+/** A record destroyed in the data a restore replaced, which the restored data still holds. */
+type DestroyedRecord = { table: string; id: string; at: string };
+
+/** What a restore brought back (`onRestored`). */
+type RestoredData = {
+  /** When the data was restored. */
+  at: number;
+  /** The `purge` entries of the replaced data's journal the restored one does not have. */
+  destroyed: readonly DestroyedRecord[];
+  /** Whether the replaced data could be read; a damaged file's destroyed records are unknown. */
+  complete: boolean;
 };
 
 /** A program's engine as the host drives it: its operations by channel. */
@@ -100,6 +122,8 @@ type DataFileNames = {
   incomingPartial: string;
   /** A restore's file once whole, waiting to take the database's place. */
   incoming: string;
+  /** What `onRestored` has yet to be told, kept until it has been. */
+  restoredMarker: string;
   /** The word in a damaged file's new name: `veri.db.bozuk-<time>`. */
   damagedTag: string;
   /** The word in the name of a file a restore replaced without a safety backup. */
@@ -141,6 +165,12 @@ type DataHostOptions<S extends object> = {
     capture: (db: Database) => unknown;
     apply: (db: Database, captured: unknown, at: number) => void;
   };
+  /**
+   * The data was restored from a backup: destroy again what `destroyed` names, for a backup taken
+   * before a disposal brings the person back. Called after `restore.apply`; kept on the disk, so
+   * a program that stopped before it returned is told at its next start, after `onOpen`.
+   */
+  onRestored?: (engine: DataEngine, restored: RestoredData) => void;
   files?: Partial<Omit<DataFileNames, "database">>;
   /** A file up to this size is checked at every start. Default 128 MB. */
   quickCheckMaxBytes?: number;
@@ -202,6 +232,7 @@ export const dataFileNames = (
   damageMarker: `${database}.hasarli`,
   incomingPartial: `${database}.gelen-yarim`,
   incoming: `${database}.gelen`,
+  restoredMarker: `${database}.geri-yuklendi`,
   damagedTag: "bozuk",
   previousTag: "onceki",
   migrationBackup: (from, to, stamp) =>
@@ -246,6 +277,7 @@ export const createDataHost = <S extends object>({
   probes = {},
   onOpen,
   restore,
+  onRestored,
   files: fileOverrides,
   quickCheckMaxBytes = QUICK_CHECK_MAX_BYTES,
   crashCheckMaxBytes = CRASH_CHECK_MAX_BYTES,
@@ -430,7 +462,12 @@ export const createDataHost = <S extends object>({
     vault = openedVault;
     corruption = null;
     try {
-      engine = createEngine({ db: opened, now, actor: () => actor });
+      engine = createEngine({
+        db: opened,
+        now,
+        actor: () => actor,
+        writeCopy: () => vault?.writeCopy(),
+      });
       onOpen?.(engine, opened);
     } catch (error) {
       // Damage the program's first queries meet (a file too large to be checked at start).
@@ -530,6 +567,74 @@ export const createDataHost = <S extends object>({
       rmSync(file(`${names.database}${suffix}`), { force: true });
   };
 
+  /** What an earlier restore left untold, if any. */
+  const readRestored = (): RestoredData | null => {
+    if (!existsSync(file(names.restoredMarker))) return null;
+    try {
+      const bytes = readFileSync(file(names.restoredMarker));
+      return JSON.parse(
+        Buffer.from(
+          encrypted
+            ? openSealedFile(requireKey(), names.restoredMarker, bytes)
+            : bytes
+        ).toString()
+      ) as RestoredData;
+    } catch {
+      return { at: now(), destroyed: [], complete: false };
+    }
+  };
+
+  const purgesOf = (source: Database): DestroyedRecord[] =>
+    source.get(
+      "SELECT 1 AS found FROM sqlite_schema WHERE type = 'table' AND name = 'data_tombstone'"
+    ) === undefined
+      ? []
+      : source.all<DestroyedRecord>(
+          `SELECT table_name AS "table", row_id AS id, at FROM data_journal
+            WHERE op = 'purge' AND table_name <> 'data_journal' AND changes <> '{"sample":true}'
+            ORDER BY seq`
+        );
+
+  /** Notes, before a restore replaces the data, what was destroyed in it. */
+  const noteRestore = (destroyed: readonly DestroyedRecord[]): void => {
+    if (onRestored === undefined) return;
+    const earlier = readRestored();
+    const restored: RestoredData = {
+      at: now(),
+      destroyed: [...(earlier?.destroyed ?? []), ...destroyed],
+      complete: db !== null && earlier?.complete !== false,
+    };
+    const bytes = Buffer.from(JSON.stringify(restored));
+    const partial = file(`${names.restoredMarker}-yarim`);
+    writeFileSync(
+      partial,
+      encrypted ? sealFile(requireKey(), names.restoredMarker, bytes) : bytes,
+      { mode: PRIVATE_FILE }
+    );
+    flush(partial);
+    renameSync(partial, file(names.restoredMarker));
+  };
+
+  /** Tells the program of a restore; the note goes once what it wrote is on the disk. */
+  const tellRestored = (): void => {
+    if (onRestored === undefined || db === null || engine === null) return;
+    const restored = readRestored();
+    if (restored === null) return;
+    const known = new Set(
+      purgesOf(db).map(({ table, id, at }) => `${table}/${id}/${at}`)
+    );
+    onRestored(engine, {
+      ...restored,
+      destroyed: restored.destroyed.filter(({ table, id, at }) => {
+        const key = `${table}/${id}/${at}`;
+        // Once each, though two restores in a row noted it.
+        return !known.has(key) && known.add(key);
+      }),
+    });
+    persist((current) => current.save());
+    rmSync(file(names.restoredMarker), { force: true });
+  };
+
   /** Renames the sound file a restore replaces; an encrypted one keeps its journal's name. */
   const setAsidePrevious = (): void => {
     const previous = `${names.database}.${names.previousTag}-${fileStamp(now())}`;
@@ -583,7 +688,9 @@ export const createDataHost = <S extends object>({
       if (checkIntegrity(probe, true).length > 0) throw damagedBackup();
     });
     let captured: unknown;
+    let destroyed: DestroyedRecord[] = [];
     try {
+      if (db !== null && onRestored !== undefined) destroyed = purgesOf(db);
       captured =
         db === null || restore === undefined ? undefined : restore.capture(db);
     } catch (error) {
@@ -591,6 +698,7 @@ export const createDataHost = <S extends object>({
       if (!isCorruption(error)) throw error;
       markCorrupt(messageOf(error));
     }
+    noteRestore(destroyed);
     rmSync(file(names.incomingPartial), { force: true });
     const replaced = vault?.copyId() ?? null;
     if (encrypted) {
@@ -628,6 +736,7 @@ export const createDataHost = <S extends object>({
     openOrRemember();
     if (db !== null && restore !== undefined)
       restore.apply(db, captured, now());
+    tellRestored();
   };
 
   const manifestOf = (source: Database): DataManifest<S> =>
@@ -693,6 +802,13 @@ export const createDataHost = <S extends object>({
         dataDirectory = request.dataDirectory;
         backupDirectory = request.backupDirectory;
         openOrRemember();
+        try {
+          tellRestored();
+        } catch (error) {
+          close();
+          openFailure = failureOf(error);
+          throw error;
+        }
         return manifest();
       case "op": {
         const { engine: current } = requireDb();
@@ -749,6 +865,7 @@ export const createDataHost = <S extends object>({
         close();
         if (corruption !== null) setAsideDamaged();
         else removeDatabaseFiles();
+        rmSync(file(names.restoredMarker), { force: true });
         corruption = null;
         openOrRemember();
         return manifest();
@@ -878,9 +995,13 @@ export const createDataHost = <S extends object>({
     close,
     rest: () => {
       try {
-        persist((current) => current.compact());
+        persist((current) => {
+          // What an engine wrote after its answer (a step it awaited).
+          current.save();
+          current.compact();
+        });
       } catch {
-        // Every change is in the journal already; the next rest tries again.
+        // Every answered change is in the journal already; the next rest tries again.
       }
       if (db !== null) relieveMemory(db);
       // A full collection that also gives the heap's free pages back (`--expose-gc`).
@@ -905,5 +1026,7 @@ export type {
   DataFileNames,
   DataHost,
   DataHostOptions,
+  DestroyedRecord,
   EngineContext,
+  RestoredData,
 };

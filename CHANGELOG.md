@@ -6,6 +6,35 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-22
+
+### Added
+
+- `createDataHost({ onRestored })`: after a restore, the records destroyed since the backup, to be
+  destroyed again; kept on the disk until the program has taken it. Types `RestoredData`,
+  `DestroyedRecord`.
+- `writeCopy()` in the engine's context: an encrypted file written whole at once, without anything a
+  destroyed record left (for a disposal's last step).
+
+### Changed
+
+- `data_journal` has a `salt` column (data schema 8). An entry's hash covers a salted digest of its
+  changes and reason; entries of earlier versions verify as before.
+
+### Fixed
+
+- `journal.redact` (and `purgeRecord`) left the reasons of a destroyed row's entries, and a digest a
+  short value could be guessed from. Both go now. The first redaction of an entry an earlier version
+  wrote writes the file's chain anew once (about 7 s for a million entries) and records it as a
+  `data.journal_resealed` event; a chain that was broken stays broken at the same entry.
+- `purgeRecord({ anonymize })` left the old name in the `search` column and the row's version as it
+  was: a search still found the person and an open form could write the old values back.
+- An encrypted file's copy after a disposal could keep destroyed values in the free space of its
+  pages.
+- Taking two rows out of a large search index in one transaction (`createSearchIndex`: `put` of
+  several known rows, `remove`) failed with "Value is too large to be represented as a JavaScript
+  number", as could the next write of the same transaction.
+
 ## [2.7.0] - 2026-12-22
 
 ### Added

@@ -3,7 +3,7 @@ import type { TableDefinition } from "@handijitcom/data";
 
 import { identifier } from "./connection";
 import type { DataContext } from "./context";
-import { createStore } from "./store";
+import { createStore, searchTextOf } from "./store";
 
 /** A column that points at the merged table's records. */
 export type MergeReference =
@@ -121,10 +121,32 @@ export type PurgeOptions = {
   reason?: string | null;
 };
 
+/** An anonymised row's folded search text and version follow its new values. */
+const followAnonymized = (
+  { db }: DataContext,
+  table: TableDefinition,
+  id: string,
+  at: string
+): void => {
+  const name = identifier(table.name, "table name");
+  db.prepare(
+    `UPDATE ${name} SET version = version + 1, updated_at = ? WHERE id = ?`
+  ).run(at, id);
+  const row = db.prepare(`SELECT * FROM ${name} WHERE id = ?`).get(id) as
+    Record<string, unknown> | undefined;
+  if (row === undefined || table.search.length === 0) return;
+  db.prepare(`UPDATE ${name} SET search = ? WHERE id = ?`).run(
+    searchTextOf(table, row),
+    id
+  );
+};
+
 /**
  * Destroys a record (data contract §9.5: KVKK disposal, with the authorised user's approval in
- * the privacy package): the row is deleted (or its personal columns emptied with `anonymize`), its
- * earlier journal entries lose their values (`journal.redact`; the chain still verifies), the
+ * the privacy package): the row is deleted (or its personal columns emptied with `anonymize`, its
+ * `search` text folded again and its version moved on, so a form opened before cannot write the
+ * old values back), its earlier journal entries lose their values and reasons
+ * (`journal.redact`; the chain still verifies), the
  * journal gets a `purge` entry without personal data, and `data_tombstone` a row the sync
  * carries so every node destroys it too. One transaction.
  */
@@ -136,6 +158,7 @@ export const purgeRecord = (
     const { table, id, anonymize } = options;
     const name = identifier(table.name, "table name");
     const key = identifier(table.key[0] as string, "column name");
+    const at = context.now();
     if (anonymize === undefined)
       context.db.prepare(`DELETE FROM ${name} WHERE ${key} = ?`).run(id);
     else {
@@ -151,8 +174,8 @@ export const purgeRecord = (
       context.db
         .prepare(`UPDATE ${name} SET ${columns.join(", ")} WHERE ${key} = ?`)
         .run(...Object.values(anonymize), id);
+      if (table.commonColumns) followAnonymized(context, table, id, at);
     }
-    const at = context.now();
     context.journal.redact(table.name, id);
     context.journal.append({
       table: table.name,

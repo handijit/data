@@ -38,8 +38,21 @@ export const createSearchIndex = (
   table: string
 ): SearchIndex => {
   const name = sqlName(table);
+  /**
+   * Taking a row out may leave the connection's last rowid at an id of FTS5's own past 2^53, and
+   * node:sqlite then refuses to report the next write that inserts nothing, whoever makes it. A
+   * row of a temporary table puts a small number back (made each time: an undone transaction
+   * takes the table with it). `all` never reports a rowid.
+   */
+  const removing = (sql: string, ...params: number[]): void => {
+    db.all(sql, ...params);
+    db.all(
+      "CREATE TEMP TABLE IF NOT EXISTS handijit_rowid (id INTEGER PRIMARY KEY)"
+    );
+    db.all("INSERT OR REPLACE INTO temp.handijit_rowid VALUES (1)");
+  };
   const remove = (rowid: number): void => {
-    db.run(`DELETE FROM ${name} WHERE rowid = ?`, rowid);
+    removing(`DELETE FROM ${name} WHERE rowid = ?`, rowid);
   };
   return {
     put: (rowid, ...parts) => {
@@ -61,7 +74,7 @@ export const createSearchIndex = (
         .map((row) => row.id);
     },
     clear: () => {
-      db.run(`DELETE FROM ${name}`);
+      removing(`DELETE FROM ${name}`);
     },
   };
 };
