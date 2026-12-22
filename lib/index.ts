@@ -104,6 +104,7 @@ import type {
   MergeSide,
   Row,
 } from "./shared/merge/merge-rows";
+import { deleteFromSearchIndex } from "./shared/search/search-delete";
 import { ftsQuery, searchText, searchWords } from "./shared/search/search-text";
 import { DATA_TABLES, schemaTable } from "./shared/tables/data-tables";
 import {
@@ -213,6 +214,7 @@ export {
   DATA_TEXTS,
   DataError,
   defineTable,
+  deleteFromSearchIndex,
   detectHeaderRow,
   displayCell,
   exampleValue,

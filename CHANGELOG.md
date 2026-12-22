@@ -6,6 +6,19 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.15.0] - 2026-12-22
+
+### Added
+
+- `deleteFromSearchIndex(all, sql, ...params)`: the one way a package
+  takes rows out of an FTS5 table made with `contentless_delete`. Such a delete may leave the
+  connection's last rowid past 2^53, and on Node 26 node:sqlite then throws for it and for the next
+  write that inserts nothing.
+
+### Changed
+
+- `createSearchIndex` asks only for the connection's `all`; a caller that gives `run` too still fits.
+
 ## [2.14.0] - 2026-12-22
 
 ### Added

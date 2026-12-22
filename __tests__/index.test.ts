@@ -39,6 +39,7 @@ const PURE_EXPORTS = [
   "DATA_TEXTS",
   "DataError",
   "defineTable",
+  "deleteFromSearchIndex",
   "detectHeaderRow",
   "displayCell",
   "exampleValue",
