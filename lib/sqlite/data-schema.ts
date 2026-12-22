@@ -1,6 +1,6 @@
 import type { SqlConnection, Transaction } from "./connection";
 import { identifier } from "./connection";
-import { migrateModule } from "./migrate-module";
+import { migrateModule, moduleSchemaVersion } from "./migrate-module";
 
 /**
  * The common columns of a `main`, `ledger`, `document` or `package` table (data contract
@@ -183,6 +183,11 @@ const V8 = `
 ALTER TABLE data_journal ADD COLUMN salt TEXT;
 `;
 
+// 2.16.0: the journal read by day (the "İşlem günlüğü" report) without reading all of it.
+const V9 = `
+CREATE INDEX data_journal_time_idx ON data_journal (table_name, at);
+`;
+
 /** The steps of `@handijitcom/data`'s own tables (`DATA_TABLES`), for `migrateModule`. */
 export const DATA_SCHEMA_STEPS: readonly string[] = [
   V1,
@@ -193,22 +198,44 @@ export const DATA_SCHEMA_STEPS: readonly string[] = [
   V6,
   V7,
   V8,
+  V9,
 ];
+
+/** SQLite's `SQLITE_READONLY`, with any extended code. */
+const isReadOnlyFile = (error: unknown): boolean =>
+  error instanceof Error &&
+  "errcode" in error &&
+  typeof error.errcode === "number" &&
+  (error.errcode & 0xff) === 8;
+
+/** The version whose later steps only make reading faster: a file is whole without them. */
+const WHOLE_VERSION = 8;
 
 /**
  * Makes or brings up `@handijitcom/data`'s own tables (`data_company`, `data_node`,
  * `data_journal`, `data_merge_map`, `data_tombstone`, `data_sample`, `data_sequence`,
  * `data_legacy_map`, `data_import_profile`, `data_legacy_origin`; version in `data_schema`). The first module migration of a program's
  * chain: every other package's store writes the journal.
+ *
+ * A file that may not be written (a read-only disk) and lacks only an index is opened as it is
+ * (2.16); the index is made the next time the file can be written.
  */
 export const migrateDataTables = (
   db: SqlConnection,
   options: { transaction?: Transaction } = {}
-): { from: number; to: number } =>
-  migrateModule(db, {
-    name: "data",
-    steps: DATA_SCHEMA_STEPS,
-    ...(options.transaction === undefined
-      ? {}
-      : { transaction: options.transaction }),
-  });
+): { from: number; to: number } => {
+  try {
+    return migrateModule(db, {
+      name: "data",
+      steps: DATA_SCHEMA_STEPS,
+      ...(options.transaction === undefined
+        ? {}
+        : { transaction: options.transaction }),
+    });
+  } catch (error) {
+    if (!isReadOnlyFile(error)) throw error;
+    const held = moduleSchemaVersion(db, "data");
+    if (held < WHOLE_VERSION) throw error;
+    return { from: held, to: held };
+  }
+};

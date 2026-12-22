@@ -6,6 +6,16 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.16.0] - 2026-12-22
+
+### Added
+
+- An index of the journal by table and time (`data_journal_time_idx`, schema version 9): the program's journal
+  of a week read all of it. With 500,000 entries its count falls from 335 to under 1 ms and its page
+  from 441 to under 1 ms; a year's from 446 to 5 and from 485 to 30. The index is made once as the file
+  is opened (0.7 s at 500,000 entries, 26 MB); an entry's own write takes about 0.01 ms more.
+- A file that may not be written and lacks only this index is opened as it is.
+
 ## [2.15.1] - 2026-12-22
 
 ### Fixed

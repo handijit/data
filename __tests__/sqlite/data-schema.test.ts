@@ -1,6 +1,9 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 
 import {
   COMMON_COLUMNS_SQL,
@@ -95,8 +98,8 @@ describe("migrateDataTables", () => {
       to: DATA_SCHEMA_STEPS.length,
     });
     for (const name of DATA_TABLE_NAMES) expect(hasTable(db, name)).toBe(true);
-    expect(moduleSchemaVersion(db, "data")).toBe(8);
-    expect(migrateDataTables(db)).toEqual({ from: 8, to: 8 });
+    expect(moduleSchemaVersion(db, "data")).toBe(9);
+    expect(migrateDataTables(db)).toEqual({ from: 9, to: 9 });
     const profile = (
       db.prepare("PRAGMA table_info(data_import_profile)").all() as {
         name: string;
@@ -111,8 +114,68 @@ describe("migrateDataTables", () => {
     db.exec(
       "CREATE TABLE data_schema (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); INSERT INTO data_schema VALUES (1, 1)"
     );
-    expect(migrateDataTables(db)).toEqual({ from: 1, to: 8 });
+    expect(migrateDataTables(db)).toEqual({ from: 1, to: 9 });
     expect(hasTable(db, "data_legacy_origin")).toBe(true);
+  });
+
+  /** A file on the disk at an earlier version, opened again for reading only. */
+  const readOnlyAt = (version: number): DatabaseSync => {
+    const folder = mkdtempSync(join(tmpdir(), "data-schema-"));
+    const path = join(folder, "a.db");
+    const made = new DatabaseSync(path);
+    for (const step of DATA_SCHEMA_STEPS.slice(0, version)) made.exec(step);
+    made.exec(
+      `CREATE TABLE data_schema (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); INSERT INTO data_schema VALUES (1, ${String(version)})`
+    );
+    made.close();
+    const db = new DatabaseSync(path, { readOnly: true });
+    onTestFinished(() => {
+      db.close();
+      rmSync(folder, { recursive: true, force: true });
+    });
+    return db;
+  };
+
+  // 2.16.0: the journal's index by day.
+  test("should open a file that cannot be written and lacks only an index", () => {
+    const db = readOnlyAt(8);
+    expect(migrateDataTables(db)).toEqual({ from: 8, to: 8 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM data_journal").get()).toEqual({
+      n: 0,
+    });
+  });
+
+  test("should refuse a file that cannot be written and lacks a column, and any other fault", () => {
+    expect(() => migrateDataTables(readOnlyAt(7))).toThrow(/readonly/);
+    const db = new DatabaseSync(":memory:");
+    db.exec("CREATE TABLE data_company (id TEXT)");
+    expect(() => migrateDataTables(db)).toThrow(/already exists/);
+  });
+
+  test("should read the journal of a few days by the index", () => {
+    const db = new DatabaseSync(":memory:");
+    migrateDataTables(db);
+    const plan = (sql: string): string =>
+      db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all()
+        .map((row) => String(row["detail"]))
+        .join(" ");
+    const read =
+      "SELECT j.seq AS id, j.at AS at, j.reason FROM data_journal j WHERE j.table_name IN ('party_contact', 'party_account')";
+    const day = `FROM (${read}) AS r WHERE r.at >= '2026-12-01' AND r.at < '2026-12-08'`;
+    expect(plan(`SELECT COUNT(*) ${day}`)).toContain(
+      "COVERING INDEX data_journal_time_idx (table_name=? AND at>? AND at<?)"
+    );
+    expect(plan(`SELECT * ${day} ORDER BY r.id DESC LIMIT 50`)).toContain(
+      "INDEX data_journal_time_idx (table_name=? AND at>? AND at<?)"
+    );
+    // A record's own history keeps its index.
+    expect(
+      plan(
+        "SELECT * FROM data_journal WHERE table_name = 'party_contact' AND row_id = 'x' ORDER BY seq"
+      )
+    ).toContain("INDEX data_journal_row_idx (table_name=? AND row_id=?)");
   });
 
   // 2.4.0: the logo table takes an SVG; a logo kept before stays.
@@ -125,7 +188,7 @@ describe("migrateDataTables", () => {
     db.prepare(
       "INSERT INTO data_company_logo (id, mime, bytes, updated_at) VALUES (1, 'image/png', ?, 'x')"
     ).run(Uint8Array.from([1, 2, 3]));
-    expect(migrateDataTables(db)).toEqual({ from: 5, to: 8 });
+    expect(migrateDataTables(db)).toEqual({ from: 5, to: 9 });
     expect(
       db
         .prepare("SELECT mime, length(bytes) AS size FROM data_company_logo")
@@ -144,7 +207,7 @@ describe("migrateDataTables", () => {
     db.prepare(
       "INSERT INTO data_company (id, version, created_at, updated_at, name) VALUES ('01900000-0000-7000-8000-000000000001', 1, 'x', 'x', 'Usta Oto')"
     ).run();
-    expect(migrateDataTables(db)).toEqual({ from: 6, to: 8 });
+    expect(migrateDataTables(db)).toEqual({ from: 6, to: 9 });
     expect(
       db
         .prepare(

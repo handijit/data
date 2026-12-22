@@ -277,7 +277,7 @@ describe("exportDataArchive: module versions", () => {
     );
     expect(
       readDataArchive(exportDataArchive(source.context, [])).schema.schemas
-    ).toEqual({ data: 8, test: 1 });
+    ).toEqual({ data: 9, test: 1 });
   });
 });
 

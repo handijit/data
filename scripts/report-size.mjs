@@ -12,7 +12,7 @@ const BUDGETS = {
   "build/node.mjs": 42_000,
   // 2.6: the journal's relink and the sample series' rule on top of 2.4's SVG logo check and
   // the logo table's sixth step (38.23 kB measured).
-  "build/sqlite.mjs": 40_000,
+  "build/sqlite.mjs": 40_500,
   "build/sheet.mjs": 20_500,
   "build/electron.mjs": 3_700,
 };
