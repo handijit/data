@@ -279,6 +279,16 @@ const errorCode = (error: unknown): unknown =>
 /** A temporary name beside the final one, which nothing lists as a backup. */
 const PARTIAL = ".yaziliyor";
 
+/**
+ * A copy of the database a backup or a check works on (`scratch`), with what SQLite and an encrypted
+ * file write beside it: `.kopya-<time>-<uuid>.db`, `….db-journal`.
+ */
+const WORKING_COPY =
+  /^\.(?:kopya|denetim)-\d+-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.db(?:-journal|-wal|-shm|\.yeni)?$/;
+
+/** How long a half copy must have stood untouched before it is taken for abandoned. */
+const ABANDONED_AFTER_MS = 60_000;
+
 /** The default last 1.x schema version: a backup at or below it is a 1.x backup. */
 const LEGACY_UP_TO = 21;
 
@@ -344,6 +354,8 @@ export const createBackupService = <S extends object>({
   const isSafe = attachments?.isSafe ?? isSafeAttachmentName;
   const listKey = attachments?.manifestKey ?? "attachments";
   const suffix = `.${extension}`;
+  // The files' own clock, not `now`: what is older was not written by this process.
+  const startedAt = Date.now();
 
   const writeWhole = async (
     path: string,
@@ -366,6 +378,29 @@ export const createBackupService = <S extends object>({
       if (error instanceof ArchiveTooLargeError)
         throw new BackupError(texts.backupTooLarge, "TOO_LARGE");
       throw error;
+    }
+  };
+
+  /**
+   * Removes what a program that ended in the middle of a backup left in the backup folder: its working
+   * copy (as large as the data) and its half archive. Only files with this module's own names,
+   * from before this process and untouched for a minute; a failure costs nothing but the room.
+   */
+  const removeAbandoned = async (): Promise<void> => {
+    const isOwn = (name: string): boolean =>
+      WORKING_COPY.test(name) ||
+      (name.startsWith(`${program.slug}_`) &&
+        name.endsWith(`${suffix}${PARTIAL}`));
+    const before = Math.min(startedAt, Date.now() - ABANDONED_AFTER_MS);
+    const names = await readdir(backupDirectory).catch((): string[] => []);
+    for (const name of names.filter(isOwn)) {
+      const path = join(backupDirectory, name);
+      try {
+        const info = await stat(path);
+        if (info.isFile() && info.mtimeMs < before) await rm(path);
+      } catch {
+        // Gone meanwhile, or held by another program: it goes next time.
+      }
     }
   };
 
@@ -520,6 +555,7 @@ export const createBackupService = <S extends object>({
     targetPath?: string
   ): Promise<BackupEntry> => {
     await mkdir(backupDirectory, { recursive: true, mode: PRIVATE_FOLDER });
+    await removeAbandoned();
     const createdAt = now();
     const temporary = scratch("kopya", createdAt, ".db");
     try {
@@ -1058,6 +1094,7 @@ export const createBackupService = <S extends object>({
    * in the future (a clock that ran ahead and came back) does not stop the backups.
    */
   const runAutomatic = async (): Promise<BackupEntry | null> => {
+    await removeAbandoned();
     const current = settings.get();
     if (!current.autoEnabled) return null;
     const last = current.lastAutoAt;

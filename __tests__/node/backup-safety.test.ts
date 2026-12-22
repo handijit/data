@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   truncateSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
@@ -90,6 +91,57 @@ describe("what a backup may lose, and what a restore may break", () => {
       expect(readFileSync(join(folders.filesDirectory, name))).toEqual(
         FILES[name]
       );
+    await data.stop();
+  });
+
+  // Guard: a program that quit before its backup was done left a copy as large as the data each time.
+  test("removes the half copies an ended program left, and nothing else", async () => {
+    const id = "505fa1f1-c6a4-48f5-9d67-ee0517b988d3";
+    const folder = folders.backupDirectory;
+    mkdirSync(folder, { recursive: true });
+    const old = new Date(Date.now() - 3_600_000);
+    const put = (name: string, time = old): string => {
+      writeFileSync(join(folder, name), "yarım");
+      utimesSync(join(folder, name), time, time);
+      return name;
+    };
+    const data = await filled();
+    const store = memorySettings();
+    const backups = backupService(folders, data, { settings: store });
+    const whole = await backups.create("automatic");
+    await store.set({ lastAutoAt: whole.createdAt });
+    const slug = whole.fileName.slice(0, whole.fileName.indexOf("_"));
+    const abandoned = [
+      put(`.kopya-1797909714470-${id}.db`),
+      put(`.kopya-1797909714470-${id}.db-journal`),
+      put(`.denetim-1797909714470-${id}.db`),
+      put(`${whole.fileName}.yaziliyor`),
+    ];
+    const kept = [
+      whole.fileName,
+      // Still being written, by its time.
+      put(`.kopya-1797909714471-${id}.db`, new Date()),
+      // Not this module's: the user's own files, another program's half archive.
+      put(".kopya-notlarim.db"),
+      put(`kopya-1797909714470-${id}.db`),
+      put(`${slug}-baska_2026-12-22_05-44-08_otomatik.yedek.yaziliyor`),
+    ];
+    // Neither listed nor restorable while they stand.
+    expect((await backups.list()).map((entry) => entry.fileName)).toEqual([
+      whole.fileName,
+    ]);
+    await expect(
+      backups.restore(join(folder, abandoned[0] as string))
+    ).rejects.toMatchObject({ code: "NOT_A_BACKUP" });
+
+    // At the start, though today's automatic backup is there already.
+    expect(await backups.runAutomatic()).toBeNull();
+    expect(readdirSync(folder).sort()).toEqual([...kept].sort());
+    // A folder of such a name is not a copy.
+    mkdirSync(join(folder, `.kopya-1-${id}.db`));
+    utimesSync(join(folder, `.kopya-1-${id}.db`), old, old);
+    await backups.create("manual");
+    expect(existsSync(join(folder, `.kopya-1-${id}.db`))).toBe(true);
     await data.stop();
   });
 

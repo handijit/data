@@ -6,6 +6,15 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.11.1] - 2026-12-22
+
+### Fixed
+
+- A program that ended in the middle of a backup left its working copy (`.kopya-….db`, as large as the
+  data) or half archive in the backup folder for good. They were never listed or restored; now they are
+  removed at the next automatic backup's turn (at the start) and before the next backup: only files with
+  this module's names, from before the process and untouched for a minute.
+
 ## [2.11.0] - 2026-12-22
 
 ### Added
