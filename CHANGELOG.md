@@ -6,6 +6,20 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-22
+
+### Added
+
+- `createBackupService({ dataKey })` may answer null while the computer has no key (a damaged data file and
+  an emptied key store): `listSound` then names the backups that ask for their code, `inspect` and
+  `restore` open one with it, and `inspect().dataKey` is the key it opened with.
+
+### Fixed
+
+- An encrypted data file whose first bytes are gone (a zeroed sector, an empty file) was "not encrypted"
+  and a restore over it failed. It is damaged now, like any other damage; only a plain SQLite file is
+  "not encrypted". A journal of another key whose copy is lost is damage too: no code can open it.
+
 ## [2.11.1] - 2026-12-22
 
 ### Fixed

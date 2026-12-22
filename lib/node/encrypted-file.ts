@@ -39,6 +39,8 @@ import { flush, PRIVATE_FILE } from "./private-files";
  */
 
 const MAGIC = Buffer.from("HDSIFRE1");
+/** How every plain database starts. https://www.sqlite.org/fileformat.html#magic_header_string */
+const PLAIN_MAGIC = Buffer.from("SQLite format 3");
 const MARK = Buffer.from("KYT1");
 const CIPHER = "aes-256-gcm";
 const FORMAT = 1;
@@ -179,12 +181,20 @@ const headerBytes = (header: Header): Buffer => {
   return Buffer.concat([MAGIC, length, json]);
 };
 
-/** Reads the header at the start of a file's bytes. */
+const notEncrypted = (): DataError =>
+  new DataError(DATA_TEXTS.encryption.notEncrypted, "NOT_ENCRYPTED");
+
+/**
+ * Reads the header at the start of a file's bytes. Only a plain database is "not encrypted"; any
+ * other start is damage (a zeroed sector, an empty file), whose way on is a backup.
+ */
 const parseHeader = (
   start: Buffer
 ): { header: Header; bytes: Buffer; end: number } => {
   if (!start.subarray(0, MAGIC.length).equals(MAGIC))
-    throw new DataError(DATA_TEXTS.encryption.notEncrypted, "NOT_ENCRYPTED");
+    throw start.subarray(0, PLAIN_MAGIC.length).equals(PLAIN_MAGIC)
+      ? notEncrypted()
+      : new DamagedFileError("header");
   const from = MAGIC.length + 4;
   const end = start.length < from ? 0 : from + start.readUInt32LE(MAGIC.length);
   if (end === 0 || end > start.length) throw new DamagedFileError("header");
@@ -583,9 +593,16 @@ const readJournal = (
 export const assertNoOrphan = (path: string, key: DataKey): void => {
   const journalPath = `${path}${JOURNAL_SUFFIX}`;
   if (!existsSync(journalPath)) return;
-  const orphan = readJournal(journalPath, key, () => true);
-  if ((orphan as ReadJournal).place > 1)
-    throw new DamagedFileError("the copy of the journal is missing");
+  const missing = (): Error =>
+    new DamagedFileError("the copy of the journal is missing");
+  let orphan: ReadJournal;
+  try {
+    orphan = readJournal(journalPath, key, () => true) as ReadJournal;
+  } catch (error) {
+    // Another key's journal: no code brings the copy back, only a backup does.
+    throw error instanceof DataError ? missing() : error;
+  }
+  if (orphan.place > 1) throw missing();
 };
 
 /** The changes saved since the copy `copy`, and the journal open for more. */
@@ -672,6 +689,7 @@ export const openSealedFile = (
     sealed.byteOffset,
     sealed.byteLength
   );
+  if (!isSealed(sealed)) throw notEncrypted();
   const { header, bytes, end } = parseHeader(whole);
   const record = openRecord(
     namedSeal(key.key, header, bytes, name),

@@ -277,7 +277,7 @@ describe("the data host over an encrypted file", () => {
       expect(afterCrash().found).toEqual([]);
     });
 
-    test("should answer the reason when the file cannot be opened again either", () => {
+    test("should call the data damaged when the file cannot be opened again either", () => {
       const { op, ask } = start();
       op("add", 1);
       const journal = readFileSync(folders.journal);
@@ -287,9 +287,11 @@ describe("the data host over an encrypted file", () => {
         error: { code: "DISK_FULL" },
       });
       expect(ask({ type: "manifest" })).toMatchObject({
-        error: { code: "NOT_ENCRYPTED" },
+        result: { health: "corrupt" },
       });
+      // Known as damaged until a backup replaces it, or it is mended and its mark taken away.
       writeFileSync(folders.journal, journal);
+      rmSync(`${folders.path}.hasarli`);
       expect(start().visits()).toEqual(["v1"]);
     });
 
@@ -467,6 +469,47 @@ describe("the data host over an encrypted file", () => {
     const bytes = readFileSync(folders.path);
     expect(start().opened).toMatchObject({ error: { code: "NOT_ENCRYPTED" } });
     expect(readFileSync(folders.path).equals(bytes)).toBe(true);
+  });
+
+  // Guard: a zeroed first sector read as "not encrypted", and a restore over it failed on the
+  // header it could not read.
+  test.each([
+    ["zeroed", (path: string) => writeFileSync(path, Buffer.alloc(8192))],
+    ["emptied", (path: string) => writeFileSync(path, "")],
+    ["lost beside its journal", (path: string) => rmSync(path)],
+  ])("should put a backup in place of a file that was %s", (_, spoil) => {
+    const first = start();
+    first.op("add", 1);
+    mkdirSync(folders.backupDirectory, { recursive: true });
+    const backup = join(folders.backupDirectory, "kopya.db");
+    first.tell({ type: "copy-to", path: backup });
+    first.op("add", 2);
+    first.tell({ type: "close" });
+    spoil(folders.path);
+    const next = start();
+    expect(next.opened).toMatchObject({ result: { health: "corrupt" } });
+    expect(
+      next.ask({ type: "replace-with", path: backup, keepPrevious: true })
+    ).toMatchObject({ result: { health: "ok", visits: 1 } });
+    expect(
+      readdirSync(folders.dataDirectory).some((name) =>
+        name.startsWith("veri.db-gunluk.bozuk-")
+      )
+    ).toBe(true);
+  });
+
+  test("should call another key's journal without its copy damage, and start over", () => {
+    start().op("add", 1);
+    rmSync(folders.path);
+    const other = startVault(folders, createDataKey().dataKey);
+    expect(other.opened).toMatchObject({ result: { health: "corrupt" } });
+    expect(other.ask({ type: "reset" })).toMatchObject({
+      result: { health: "ok", visits: 0 },
+    });
+    other.tell({ type: "close" });
+    rmSync(folders.path);
+    writeFileSync(folders.journal, "x");
+    expect(start().opened).toMatchObject({ result: { health: "corrupt" } });
   });
 
   test("should carry a renewed recovery code into the files", () => {

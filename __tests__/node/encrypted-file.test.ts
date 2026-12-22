@@ -97,7 +97,7 @@ describe("the encrypted copy and its journal", () => {
       expect([at, outcome(copy, flip(journal, at))]).toEqual([
         at,
         at < 8
-          ? "NOT_ENCRYPTED"
+          ? "corrupt"
           : expect.stringMatching(
               /^(corrupt|SCHEMA_TOO_NEW|ENCRYPTION_KEY_WRONG)$/
             ),

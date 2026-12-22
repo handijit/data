@@ -135,8 +135,11 @@ type BackupServiceOptions<S extends object> = {
    * the manifest and each attachment (one that lies plain on the disk is encrypted on its way
    * in). A backup of another computer opens with the recovery code printed there, and a restore
    * brings it under this computer's key. `upgrade` does not go with it.
+   *
+   * Null while this computer has no key (a damaged data file and an emptied key store): every
+   * backup then asks for its code, `inspect` answers the key the code gave, and no backup is taken.
    */
-  dataKey?: () => DataKey | Promise<DataKey>;
+  dataKey?: () => DataKey | null | Promise<DataKey | null>;
   /** Part names in the archive. Defaults `veri.db` and `manifest.json`. */
   archiveNames?: { database?: string; manifest?: string };
   /** The kinds' words in file names. Defaults `otomatik`, `elle`, `geri-yukleme-oncesi`, `sifirlama-oncesi`. */
@@ -160,7 +163,8 @@ type BackupService<S extends object> = {
   list: () => Promise<BackupEntry[]>;
   /**
    * The newest backups that would restore, read whole one by one, in the backup folder and in the
-   * second one (a copy is named once): what to offer in place of a damaged file. Default 5.
+   * second one (a copy is named once): what to offer in place of a damaged file. Default 5. While
+   * this computer has no key, those that ask for their code: more is not known without it.
    */
   listSound: (limit?: number) => Promise<BackupEntry[]>;
   /**
@@ -180,6 +184,8 @@ type BackupService<S extends object> = {
     legacy: boolean;
     /** The files the data refers to that this backup does not hold, by the name the user knows. */
     missing: readonly string[];
+    /** The key an encrypted backup opened with: this computer's, or the one its code gave. */
+    dataKey?: DataKey;
   }>;
   /**
    * Replaces the data with a backup. `verify` sees
@@ -565,6 +571,11 @@ export const createBackupService = <S extends object>({
         path: temporary,
       });
       const key = await dataKey?.();
+      if (key === null)
+        throw new DataError(
+          DATA_TEXTS.encryption.keyMissing,
+          "ENCRYPTION_KEY_MISSING"
+        );
       const files: ArchiveInput[] = [
         // Encrypted bytes do not deflate.
         { name: databaseName, path: temporary, stored: key !== undefined },
@@ -682,11 +693,11 @@ export const createBackupService = <S extends object>({
 
   /** The key of an encrypted backup: this computer's, or the one its recovery code gives. */
   const backupKey = (
-    own: DataKey,
+    own: DataKey | null,
     recovery: RecoveryEnvelope,
     recoveryCode: string | undefined
   ): DataKey => {
-    if (recovery.keyId === keyIdOf(own.key)) return own;
+    if (own !== null && recovery.keyId === keyIdOf(own.key)) return own;
     if (recoveryCode === undefined)
       throw new BackupError(
         DATA_TEXTS.encryption.codeNeeded,
@@ -747,7 +758,7 @@ export const createBackupService = <S extends object>({
         if (!isRecoveryEnvelope(parsed.recovery)) throw notABackup();
         assertAccepted(parsed);
         const from = backupKey(own, parsed.recovery, recoveryCode);
-        keys = { from, to: own };
+        keys = { from, to: own ?? from };
         parsed = JSON.parse(
           Buffer.from(
             openSealedFile(
@@ -783,7 +794,7 @@ export const createBackupService = <S extends object>({
   };
 
   const inspect: BackupService<S>["inspect"] = async (path, options = {}) => {
-    const { manifest, entries, legacy } = await open(path, options);
+    const { manifest, entries, legacy, keys } = await open(path, options);
     const held = new Set(
       attachmentParts(manifest, entries).map(({ name }) => name)
     );
@@ -797,6 +808,7 @@ export const createBackupService = <S extends object>({
           : []),
         ...manifest.attachments.filter((name) => !held.has(name)),
       ],
+      ...(keys === null ? {} : { dataKey: keys.from }),
     };
   };
 
@@ -881,8 +893,12 @@ export const createBackupService = <S extends object>({
       for (const attachment of attachmentParts(manifest, entries))
         await readAttachment(path, attachment, keys);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      return (
+        error instanceof BackupError &&
+        error.code === "RECOVERY_CODE_NEEDED" &&
+        (await dataKey?.()) === null
+      );
     } finally {
       await rm(temporary, { force: true });
     }

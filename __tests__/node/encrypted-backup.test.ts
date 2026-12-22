@@ -3,6 +3,7 @@ import {
   readdirSync,
   readFileSync,
   statSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -265,6 +266,38 @@ describe("the backups of an encrypted program", () => {
     expect(
       (await from.backups.listSound()).map((entry) => entry.fileName)
     ).toEqual([fileName]);
+  });
+
+  test("should offer, check and open a backup by its code where there is no key", async () => {
+    const from = withData();
+    const { path, fileName } = await from.backups.create("manual");
+    const cut = await from.backups.create("manual");
+    truncateSync(cut.path, 100);
+    let key: DataKey | null = null;
+    const to = computer(createDataKey(), {
+      dataKey: () => key,
+      backupDirectory: from.folders.backupDirectory,
+    });
+    expect(
+      (await to.backups.listSound()).map((entry) => entry.fileName)
+    ).toEqual([fileName]);
+    await expect(to.backups.inspect(path)).rejects.toMatchObject({
+      code: "RECOVERY_CODE_NEEDED",
+    });
+    await expect(
+      to.backups.inspect(path, { recoveryCode: to.recoveryCode })
+    ).rejects.toMatchObject({ code: "RECOVERY_CODE_WRONG" });
+    await expect(to.backups.create("manual")).rejects.toMatchObject({
+      code: "ENCRYPTION_KEY_MISSING",
+    });
+    const { recoveryCode } = from;
+    const opened = await to.backups.inspect(path, { recoveryCode });
+    expect(opened).toMatchObject({ manifest: { visits: 2 } });
+    key = opened.dataKey as DataKey;
+    expect(Buffer.from(key.key).equals(from.dataKey.key)).toBe(true);
+    await expect(to.backups.inspect(path)).resolves.toMatchObject({
+      dataKey: key,
+    });
   });
 
   test("should pass a key store's failure on as it is", async () => {
