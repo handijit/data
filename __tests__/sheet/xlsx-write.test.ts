@@ -161,8 +161,8 @@ describe("buildXlsx", () => {
         4
       );
     const sheets = (bytes: Uint8Array) => {
-      const read = readSpreadsheet(bytes, { fileName: "a.xlsx" });
-      if (!read.ok) throw new Error(read.error.code);
+      const read = readSpreadsheet(bytes, "a.xlsx");
+      if (!read.ok) throw new Error(read.message);
       return read.sheets.map(({ name, rows: cells }) => [
         name,
         cells.map(([first]) => first),
