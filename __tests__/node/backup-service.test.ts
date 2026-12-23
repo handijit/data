@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { copyFile, stat } from "node:fs/promises";
@@ -763,6 +764,10 @@ describe("the backup service", () => {
       ),
       "x"
     );
+    // Written in the same instant too: the name decides.
+    for (const name of readdirSync(backupDirectory))
+      if (name.startsWith("deneme"))
+        utimesSync(join(backupDirectory, name), 1_800_000_000, 1_800_000_000);
     const listed = await service(data).list();
     expect(
       listed.map((entry) => [entry.kind, entry.fileName.slice(0, 10)])

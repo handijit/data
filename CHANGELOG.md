@@ -6,6 +6,13 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.17.1] - 2026-12-23
+
+### Fixed
+
+- Of two backups taken in the same second, the later one is listed first; the older one was, and "the
+  newest backup" brought back what was there before the last records.
+
 ## [2.17.0] - 2026-12-22
 
 An encrypted file holds far more, and needs less memory. A plain file is written as before.

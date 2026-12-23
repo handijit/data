@@ -359,6 +359,24 @@ describe("what a backup may lose, and what a restore may break", () => {
     await data.stop();
   });
 
+  test("lists the later of two backups taken in the same second first", async () => {
+    const data = await filled();
+    const backups = backupService(folders, data, {
+      now: () => 1_800_000_000_000,
+    });
+    const first = await backups.create("automatic");
+    const second = await backups.create("automatic");
+    const third = await backups.create("manual");
+    for (const [index, { path }] of [first, second, third].entries())
+      utimesSync(path, 1_800_000_000, 1_800_000_000 + index / 10);
+    const newestFirst = [third, second, first].map(({ fileName }) => fileName);
+    const names = (entries: readonly { fileName: string }[]) =>
+      entries.map(({ fileName }) => fileName);
+    expect(names(await backups.list())).toEqual(newestFirst);
+    expect(names(await backups.listSound())).toEqual(newestFirst);
+    await data.stop();
+  });
+
   test("offers the newest sound backups of both folders in place of a damaged file", async () => {
     const usb = join(folders.root, "usb");
     const data = await filled();

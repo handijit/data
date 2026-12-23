@@ -418,6 +418,7 @@ export const createBackupService = <S extends object>({
       return [];
     }
     const entries: BackupEntry[] = [];
+    const written = new Map<string, number>();
     for (const name of names) {
       if (!name.endsWith(suffix)) continue;
       const kind =
@@ -428,6 +429,7 @@ export const createBackupService = <S extends object>({
         const info = await stat(join(folder, name));
         // An empty file is not a backup (a disk that filled before it was renamed).
         if (info.size === 0) continue;
+        written.set(name, info.mtimeMs);
         entries.push({
           path: join(folder, name),
           fileName: name,
@@ -439,9 +441,14 @@ export const createBackupService = <S extends object>({
         // Removed between readdir and stat.
       }
     }
+    // The names tell seconds: of two taken in the same one, the file written last is the newer.
+    const writtenAt = ({ fileName }: BackupEntry): number =>
+      written.get(fileName) as number;
     return entries.sort(
       (a, b) =>
-        b.createdAt - a.createdAt || b.fileName.localeCompare(a.fileName)
+        b.createdAt - a.createdAt ||
+        writtenAt(b) - writtenAt(a) ||
+        b.fileName.localeCompare(a.fileName)
     );
   };
 
