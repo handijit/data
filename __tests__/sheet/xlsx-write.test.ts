@@ -148,6 +148,41 @@ describe("sanitizeSheetNames", () => {
 });
 
 describe("buildXlsx", () => {
+  test("should go on in the next sheet when a list is longer than one, and cut nothing", () => {
+    const rows = Array.from({ length: 7 }, (_, at) => [`K${at + 1}`, at + 1]);
+    const zip = (columns: DataTable["columns"]) =>
+      buildXlsx(
+        [
+          { name: "Ürünler", columns, rows },
+          { name: "Cariler", columns, rows: rows.slice(0, 3) },
+        ],
+        NOW,
+        undefined,
+        4
+      );
+    const sheets = (bytes: Uint8Array) => {
+      const read = readSpreadsheet(bytes, { fileName: "a.xlsx" });
+      if (!read.ok) throw new Error(read.error.code);
+      return read.sheets.map(({ name, rows: cells }) => [
+        name,
+        cells.map(([first]) => first),
+      ]);
+    };
+    expect(
+      sheets(zip([{ header: "Kod" }, { header: "Adet", kind: "integer" }]))
+    ).toEqual([
+      ["Ürünler", ["Kod", "K1", "K2", "K3"]],
+      ["Ürünler (2)", ["Kod", "K4", "K5", "K6"]],
+      ["Ürünler (3)", ["Kod", "K7"]],
+      ["Cariler", ["Kod", "K1", "K2", "K3"]],
+    ]);
+    expect(sheets(zip([]))).toEqual([
+      ["Ürünler", ["K1", "K2", "K3", "K4"]],
+      ["Ürünler (2)", ["K5", "K6", "K7"]],
+      ["Cariler", ["K1", "K2", "K3"]],
+    ]);
+  });
+
   test("should write the package parts Excel needs", () => {
     const parts = partsOf(
       buildXlsx(

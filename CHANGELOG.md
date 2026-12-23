@@ -6,6 +6,19 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.18.0] - 2026-12-23
+
+### Added
+
+- `buildXlsx`, `writeXlsx`, `exportTables`: a table longer than an Excel sheet (1 048 576 rows with the
+  headings) goes on in the next sheet, `<name> (2)`, under the same headings. The file Excel refused to open
+  whole is now complete.
+
+### Changed
+
+- The parts of a workbook become bytes in pieces: a long, wide list no longer meets the longest string
+  JavaScript holds, and less memory is used while the file is written.
+
 ## [2.17.1] - 2026-12-23
 
 ### Fixed

@@ -24,6 +24,10 @@ const MIN_WIDTH = 8;
 const MAX_WIDTH = 60;
 const WIDTH_SAMPLE = 1000;
 const APPLICATION = "Han Dijit";
+/** The rows Excel's sheet holds, its heading among them. */
+const MAX_SHEET_ROWS = 1_048_576;
+/** How many pieces of XML become bytes at once: one string holds at most some 500 MB. */
+const BYTES_EVERY = 20_000;
 
 /** Style indexes into `cellXfs` of the generated styles.xml. */
 const STYLE = {
@@ -216,6 +220,16 @@ const dateStyle = (value: Date, kind: ColumnKind | undefined): number => {
   return hasTime(value) ? STYLE.datetime : STYLE.date;
 };
 
+/** XML pieces as one part's bytes, turned to bytes in turns so that no string grows with the list. */
+const xmlBytes = (pieces: readonly string[]): Buffer => {
+  const chunks: Buffer[] = [];
+  for (let at = 0; at < pieces.length; at += BYTES_EVERY)
+    chunks.push(
+      Buffer.from(pieces.slice(at, at + BYTES_EVERY).join(""), "utf8")
+    );
+  return Buffer.concat(chunks);
+};
+
 /** One cell's XML, or '' for an empty cell (which is simply not written). */
 const cellXml = (
   ref: string,
@@ -286,7 +300,7 @@ const worksheetXml = (
   sheet: DataTable,
   shared: SharedStrings,
   selected: boolean
-): { xml: string; range: string | null } => {
+): { xml: Buffer; range: string | null } => {
   const { columns, rows } = sheet;
   const width = rows.reduce(
     (most, row) => Math.max(most, row.length),
@@ -343,16 +357,20 @@ const worksheetXml = (
   const filter = hasHeader && range !== null ? range : null;
   if (filter !== null) parts.push(`<autoFilter ref="${filter}"/>`);
   parts.push("</worksheet>");
-  return { xml: parts.join(""), range: filter };
+  return { xml: xmlBytes(parts), range: filter };
 };
 
-const sharedStringsXml = (shared: SharedStrings): string => {
+const sharedStringsXml = (shared: SharedStrings): Buffer => {
   const items = shared.list.map((text) => {
     const escaped = escapeText(text);
     const space = /^\s|\s$/.test(text) ? ' xml:space="preserve"' : "";
     return `<si><t${space}>${escaped}</t></si>`;
   });
-  return `${XML_HEAD}<sst xmlns="${NS_MAIN}" count="${shared.count}" uniqueCount="${shared.list.length}">${items.join("")}</sst>`;
+  return xmlBytes([
+    `${XML_HEAD}<sst xmlns="${NS_MAIN}" count="${shared.count}" uniqueCount="${shared.list.length}">`,
+    ...items,
+    "</sst>",
+  ]);
 };
 
 const STYLES_XML = `${XML_HEAD}<styleSheet xmlns="${NS_MAIN}">\
@@ -475,18 +493,31 @@ const coreXml = (now: Date): string => {
   );
 };
 
+/** A table longer than a sheet goes on in the next one, under the same headings: nothing is cut. */
+const continued = (sheet: DataTable, sheetRows: number): DataTable[] => {
+  const room = sheetRows - (sheet.columns.length > 0 ? 1 : 0);
+  if (sheet.rows.length <= room) return [sheet];
+  const sheets: DataTable[] = [];
+  for (let at = 0; at < sheet.rows.length; at += room)
+    sheets.push({ ...sheet, rows: sheet.rows.slice(at, at + room) });
+  return sheets;
+};
+
 /**
  * Builds a complete xlsx package; an empty list still yields one empty sheet, since Excel
  * refuses a workbook without one. A sheet whose name is empty is named `fallbackName(position)`
- * (`Sayfa1` by default).
+ * (`Sayfa1` by default). A table of more rows than a sheet holds goes on in `<name> (2)`.
  */
 export const buildXlsx = (
   input: readonly DataTable[],
   now: Date = new Date(),
-  fallbackName: (position: number) => string = defaultSheetName
+  fallbackName: (position: number) => string = defaultSheetName,
+  sheetRows: number = MAX_SHEET_ROWS
 ): Uint8Array => {
   const sheets: readonly DataTable[] =
-    input.length > 0 ? input : [{ name: "", columns: [], rows: [] }];
+    input.length > 0
+      ? input.flatMap((sheet) => continued(sheet, sheetRows))
+      : [{ name: "", columns: [], rows: [] }];
   const names = sanitizeSheetNames(
     sheets.map((sheet) => sheet.name),
     fallbackName
@@ -514,10 +545,11 @@ export const buildXlsx = (
       ),
       text("xl/_rels/workbook.xml.rels", workbookRelsXml(sheets.length)),
       text("xl/styles.xml", STYLES_XML),
-      text("xl/sharedStrings.xml", sharedStringsXml(shared)),
-      ...parts.map((part, index) =>
-        text(`xl/worksheets/sheet${index + 1}.xml`, part.xml)
-      ),
+      { name: "xl/sharedStrings.xml", data: sharedStringsXml(shared) },
+      ...parts.map((part, index) => ({
+        name: `xl/worksheets/sheet${index + 1}.xml`,
+        data: part.xml,
+      })),
     ],
     now
   );
