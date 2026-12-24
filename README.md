@@ -1057,7 +1057,9 @@ package's codes; `ServiceClient<Api, Methods>` is the promised version of a serv
 name; prototype names (`constructor`) are never operations.
 
 **A restore says the backup is from a newer program.** The backup's schema is past the
-program's migrations (`SCHEMA_TOO_NEW` → `BackupError` `NEWER_BACKUP`): update the program.
+program's migrations (`SCHEMA_TOO_NEW` → `BackupError` `NEWER_BACKUP`): update the program. When an
+earlier version took it (a major version started its schema over) the error is `OLDER_BACKUP`: it does not
+open in this version.
 
 **The program does not start: `SCHEMA_TOO_NEW`.** The data file was written by a newer build:
 install the newer build. The file is left as it is.

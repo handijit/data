@@ -282,6 +282,18 @@ const takenAt = (name: string, modified: number): number => {
 const errorCode = (error: unknown): unknown =>
   error instanceof Error && "code" in error ? error.code : undefined;
 
+/** Whether version `a` ("1.4.0") comes before `b`; false when either is not one. */
+const isEarlier = (a: string | undefined, b: string): boolean => {
+  const parts = (version: string | undefined): number[] | null => {
+    const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version));
+    return match === null ? null : match.slice(1).map(Number);
+  };
+  const [left, right] = [parts(a), parts(b)];
+  if (left === null || right === null) return false;
+  const at = left.findIndex((part, index) => part !== right[index]);
+  return at !== -1 && (left[at] as number) < (right[at] as number);
+};
+
 /** A temporary name beside the final one, which nothing lists as a backup. */
 const PARTIAL = ".yaziliyor";
 
@@ -880,12 +892,21 @@ export const createBackupService = <S extends object>({
     }
   };
 
-  /** The data process's refusal of a backup's database, in the backup's words. */
-  const candidateFailure = (error: unknown): unknown => {
+  /**
+   * The data process's refusal of a backup's database, in the backup's words. A schema number past
+   * this program's is a newer program's, unless an earlier version took the backup: a major version
+   * that starts its schema over counts from one again.
+   */
+  const candidateFailure = (
+    error: unknown,
+    takenWith: string | undefined
+  ): unknown => {
     if (!(error instanceof DataError) || error instanceof BackupError)
       return error;
     if (error.code === "SCHEMA_TOO_NEW")
-      return new BackupError(texts.newerBackup, "NEWER_BACKUP");
+      return isEarlier(takenWith, program.version)
+        ? new BackupError(texts.olderBackup, "OLDER_BACKUP")
+        : new BackupError(texts.newerBackup, "NEWER_BACKUP");
     return error.code === "DAMAGED_BACKUP" ? damaged() : error;
   };
 
@@ -1105,7 +1126,7 @@ export const createBackupService = <S extends object>({
       return result;
     } catch (error) {
       await giveUp();
-      throw candidateFailure(error);
+      throw candidateFailure(error, manifest.version);
     } finally {
       if (folder === null) await rm(temporary, { force: true });
       else await rm(folder, { recursive: true, force: true });

@@ -432,6 +432,47 @@ describe("the backup service", () => {
 
   // Regression: the program took any error whose message held the word "version" for a backup
   // from a newer program. The data host's code decides now.
+  test.each([
+    ["1.4.0", "2.0.0", "OLDER_BACKUP", DATA_TEXTS.backup.olderBackup],
+    ["1.9.9", "1.10.0", "OLDER_BACKUP", DATA_TEXTS.backup.olderBackup],
+    ["2.0.0", "2.0.0", "NEWER_BACKUP", DATA_TEXTS.backup.newerBackup],
+    ["2.1.0", "2.0.9", "NEWER_BACKUP", DATA_TEXTS.backup.newerBackup],
+    [undefined, "2.0.0", "NEWER_BACKUP", DATA_TEXTS.backup.newerBackup],
+    ["1.4.0", "deneme", "NEWER_BACKUP", DATA_TEXTS.backup.newerBackup],
+  ])(
+    "says of a refused backup of version %s in %s that it is %s",
+    async (taken, version, code, message) => {
+      const data = client();
+      await data.request({ type: "op", channel: "items:sample" });
+      const backups = service(data, {
+        program: { ...PROGRAM, version },
+      });
+      const entry = await backups.create("manual");
+      const { manifest } = await backups.inspect(entry.path);
+      const other = join(root, "other.db");
+      openDatabase({
+        path: other,
+        migrations: [
+          ...MIGRATIONS,
+          { version: 2, name: "next", up: () => undefined },
+        ],
+      }).close();
+      const file = join(root, "other.yedek");
+      await writeArchive(file, [
+        {
+          name: "manifest.json",
+          data: Buffer.from(JSON.stringify({ ...manifest, version: taken })),
+        },
+        { name: "veri.db", path: other },
+      ]);
+      await expect(backups.restore(file)).rejects.toMatchObject({
+        code,
+        message,
+      });
+      await data.stop();
+    }
+  );
+
   test("names a backup from a newer program by its code, not by a word in a message", async () => {
     const data = client();
     await data.request({ type: "op", channel: "items:sample" });

@@ -75,6 +75,8 @@ export const DATA_TEXTS = {
       `Bu yedek “${name}” programına ait; bu programda açılamaz.`,
     newerBackup:
       "Bu yedek programın daha yeni bir sürümüyle alınmış. Önce programı güncelleyin.",
+    olderBackup:
+      "Bu yedek programın eski bir sürümünden alınmış, bu sürümde açılamaz. Kayıtlarınız olduğu gibi duruyor.",
     upgradeFailed:
       "Bu eski sürüm yedeği bu sürüme yükseltilemedi; kayıtlarınız olduğu gibi duruyor. Tanılama paketini oluşturup bize gönderin.",
   },

@@ -6,6 +6,14 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.18.1] - 2026-12-24
+
+### Fixed
+
+- A backup an earlier version took, refused by a program that started its schema over (1.x in 2.0.0), said it was of
+  a newer version and asked for an update. It now says it is of an earlier version and does not open here
+  (`OLDER_BACKUP`, `texts.olderBackup`). A newer version's backup says what it said.
+
 ## [2.18.0] - 2026-12-23
 
 ### Added
