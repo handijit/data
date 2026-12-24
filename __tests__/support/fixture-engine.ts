@@ -98,6 +98,22 @@ export const createFixtureHost = (
             const { name, image } = input as { name: string; image?: string };
             return add(name, image ?? null);
           },
+          "items:table": (input) =>
+            input === "refused"
+              ? { ok: false, message: "Olmaz." }
+              : {
+                  ok: true,
+                  value: {
+                    fileName: "liste.xlsx",
+                    tables: [
+                      {
+                        name: "Liste",
+                        columns: [{ header: "Ad", kind: "text" }],
+                        rows: [["Çay"]],
+                      },
+                    ],
+                  },
+                },
           "items:count": () => summarize(db).items,
           "items:actor": (input) =>
             db.get<{ actor: number | null }>(

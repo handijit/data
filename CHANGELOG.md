@@ -6,6 +6,14 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.19.0] - 2026-12-24
+
+### Added
+
+- An `op` request may ask for its tables as a file (`sheet: { format, at }`): the spreadsheet is built in the data
+  process and its bytes come back in the tables' place, so a long list no longer holds the program's window. An answer
+  without tables there comes back as it is.
+
 ## [2.18.1] - 2026-12-24
 
 ### Fixed

@@ -34,7 +34,7 @@ import {
   PRIVATE_FILE,
   PRIVATE_FOLDER,
 } from "../../lib/node";
-import { writeXlsx } from "../../lib/sheet";
+import { readSpreadsheet, writeXlsx } from "../../lib/sheet";
 import {
   createFixtureHost,
   MIGRATIONS,
@@ -134,6 +134,30 @@ describe("the data host", () => {
     expect(ask({ type: "close" })).toEqual({ ok: true, result: true });
     expect(host.isOpen()).toBe(false);
     host.close();
+  });
+
+  test("builds an operation's tables into a spreadsheet, and leaves a refusal alone", () => {
+    const { ask } = start();
+    const table = (input: string | null, sheet: object) =>
+      ask({ type: "op", channel: "items:table", input, sheet } as never).result;
+    const at = ["value", "tables"];
+    const file = table(null, { format: "xlsx", at }) as {
+      value: { fileName: string; tables: Uint8Array };
+    };
+    expect(file.value.fileName).toBe("liste.xlsx");
+    const read = readSpreadsheet(file.value.tables, "liste.xlsx");
+    expect(read.ok && read.sheets[0]?.rows).toEqual([["Ad"], ["Çay"]]);
+    const csv = table(null, { format: "csv", at }) as typeof file;
+    expect(new TextDecoder().decode(csv.value.tables)).toBe("Ad\r\nÇay\r\n");
+    const refused = { ok: false, message: "Olmaz." };
+    expect(table("refused", { format: "xlsx", at })).toEqual(refused);
+    // What stands there and is no list stays: a name, a text, the whole answer.
+    expect(table("refused", { format: "xlsx", at: ["message"] })).toEqual(
+      refused
+    );
+    expect(
+      table("refused", { format: "xlsx", at: ["message", "tables"] })
+    ).toEqual(refused);
   });
 
   test("answers failures with their message and code only, never a thrown error", () => {

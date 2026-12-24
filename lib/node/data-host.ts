@@ -80,6 +80,7 @@ import {
   isOutOfMemory,
   isReadOnly,
 } from "./sqlite-errors";
+import { tablesAsFile } from "./tables-as-file";
 
 /** What a program's engine gets when the data file opens. */
 type EngineContext = {
@@ -981,9 +982,12 @@ export const createDataHost = <S extends object>({
             `Unknown channel ${request.channel}`,
             "UNKNOWN_CHANNEL"
           );
-        return (current.ops[request.channel] as (input: unknown) => unknown)(
-          request.input
-        );
+        const result = (
+          current.ops[request.channel] as (input: unknown) => unknown
+        )(request.input);
+        return request.sheet === undefined
+          ? result
+          : tablesAsFile(result, request.sheet, new Date(now()));
       }
       case "probe": {
         if (!Object.hasOwn(probes, request.name))

@@ -36,6 +36,15 @@ type DataRequest =
        * id); null or absent while users are off.
        */
       actorId?: string | number | null;
+      /**
+       * 2.19: the tables in the answer, at `at` (`["value", "tables"]`), come back as the bytes of
+       * one spreadsheet. The file is built here, off main's thread; an answer without tables
+       * there (a refusal) comes back as it is.
+       */
+      sheet?: {
+        format: "xlsx" | "csv";
+        at: readonly string[];
+      };
     }
   /** Runs one of the engine's probes on a candidate database file (a backup being restored). */
   | {
