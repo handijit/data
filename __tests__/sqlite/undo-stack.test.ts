@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { createTableRegistry, DataError } from "../../lib/index";
+import { createTableRegistry, DataError, defineTable } from "../../lib/index";
 import { createStore, createUndoStack } from "../../lib/sqlite";
 import {
   CONTACT,
@@ -369,5 +369,58 @@ describe("createUndoStack: registries, audit-only steps and vanished rows", () =
     expect(codeOf(() => undo.undo())).toBe("NOT_FOUND");
     expect(undo.steps()).toEqual([]);
     expect(undo.undo()).toBeNull();
+  });
+
+  describe("a step that also wrote a content table", () => {
+    const LOOK = defineTable({
+      name: "belge_look",
+      prefix: "belge_",
+      class: "content",
+      columns: { hash: { type: "hash" }, css: { type: "text" } },
+    });
+    const withLook = () => {
+      const opened = openContractDb();
+      const undo = createUndoStack(opened.context, {
+        tables: [CONTACT, MOVEMENT, DOCUMENT, LOOK],
+      });
+      const { journal } = opened.context;
+      return {
+        ...opened,
+        undo,
+        contacts: createStore<Contact>(opened.context, CONTACT),
+        /** A file's first kept print: its look goes in with it. */
+        writeLook: () =>
+          journal.append({
+            table: LOOK.name,
+            rowId: "a".repeat(64),
+            op: "insert",
+            version: null,
+            changes: { css: [null, "p {}"] },
+          }),
+      };
+    };
+
+    test("should take the other rows back and leave the content", () => {
+      const { undo, contacts, context, writeLook } = withLook();
+      const row = undo.track("Basıldı", () => {
+        writeLook();
+        return contacts.insert(input);
+      });
+      const before = context.journal.lastSeq();
+      expect(undo.undo()?.label).toBe("Basıldı");
+      expect(contacts.get(row.id)).toBeUndefined();
+      expect(context.journal.lastSeq()).toBe(before + 1);
+    });
+
+    test("should still say why a step cannot be taken back", () => {
+      const { undo, contacts, writeLook, context } = withLook();
+      const movements = createStore(context, MOVEMENT);
+      const row = contacts.insert(input);
+      undo.track("Tahsilat", () => {
+        writeLook();
+        movements.insert({ contact_id: row.id, amount: 100 });
+      });
+      expect(codeOf(() => undo.undo())).toBe("UNDO_NOT_POSSIBLE");
+    });
   });
 });

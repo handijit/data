@@ -8,6 +8,12 @@ All notable changes to this package are documented here. The format follows
 
 ## [2.19.0] - 2026-12-24
 
+### Fixed
+
+- `createUndoStack`: "Geri al" of a step that also wrote a content table (a file's first kept print writes its look and
+  logo) threw a `TypeError` where it has a `DataError` to say why, or an undo to do. Content rows stay; the step's other
+  rows are taken back or refused as before.
+
 ### Added
 
 - An `op` request may ask for its tables as a file (`sheet: { format, at }`): the spreadsheet is built in the data

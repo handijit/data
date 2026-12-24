@@ -111,13 +111,14 @@ export const createUndoStack = (
     UndoStackOptions["tables"],
     readonly TableDefinition[]
   >;
+  const declared = (name: string): TableDefinition | undefined =>
+    list === null
+      ? registry.has(name)
+        ? registry.get(name)
+        : undefined
+      : list.get(name);
   const find = (name: string): TableDefinition => {
-    const table =
-      list === null
-        ? registry.has(name)
-          ? registry.get(name)
-          : undefined
-        : list.get(name);
+    const table = declared(name);
     if (table === undefined)
       throw new TypeError(
         `createUndoStack: ${name} is written but not declared in tables`
@@ -148,12 +149,19 @@ export const createUndoStack = (
   let depth = 0;
   const { texts } = context;
 
+  /**
+   * What (`from`, `to`] wrote and an undo answers for. Content (a print's look, a logo) is keyed by
+   * its own hash, never changes and may be shared with other records: it stays where it is.
+   */
   const entriesOf = (from: number, to: number): JournalEntry[] =>
     to <= from
       ? []
       : context.journal
           .read({ after: from, limit: to - from })
-          .filter((entry) => entry.seq <= to);
+          .filter(
+            (entry) =>
+              entry.seq <= to && declared(entry.table)?.class !== "content"
+          );
   /** Whether a write other than an audit event reached the row in (`after`, `upTo`]. */
   const writtenBetween = (
     entry: JournalEntry,
