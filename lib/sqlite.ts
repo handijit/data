@@ -52,6 +52,7 @@ import {
   liveUniqueIndexSql,
   migrateDataTables,
   SEARCH_COLUMN_SQL,
+  journalEventSql,
 } from "./sqlite/data-schema";
 import { sha256Hex } from "./sqlite/hash";
 import { createImportProfiles } from "./sqlite/import-profiles";
@@ -176,6 +177,7 @@ export {
   exportDataArchive,
   fixedId,
   GENESIS_HASH,
+  journalEventSql,
   packedEntries,
   packJournal,
   hasTable,

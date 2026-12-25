@@ -188,6 +188,29 @@ const V9 = `
 CREATE INDEX data_journal_time_idx ON data_journal (table_name, at);
 `;
 
+/**
+ * What an audit event of the journal is (`journal.event`'s `type`), null for a row's own change, as
+ * SQL over `data_journal` or its alias. `data_journal_time_idx` holds it, so a list that leaves
+ * some types out is read and counted from the index alone:
+ *
+ * ```ts
+ * `SELECT COUNT(*) FROM data_journal j WHERE j.table_name = 'party_account'
+ *   AND COALESCE(${journalEventSql("j")}, '') NOT IN ('party.account.settled')`;
+ * ```
+ */
+export const journalEventSql = (alias = "data_journal"): string => {
+  const row = identifier(alias, "table alias");
+  return `CASE WHEN ${row}.op = 'event' THEN ${row}.changes ->> '$.event' END`;
+};
+
+// 2.20.0: the index by day also says which event an entry is (`journalEventSql`; an index names
+// its own columns alone, without the table).
+const V10 = `
+DROP INDEX data_journal_time_idx;
+CREATE INDEX data_journal_time_idx ON data_journal
+  (table_name, at, CASE WHEN op = 'event' THEN changes ->> '$.event' END);
+`;
+
 /** The steps of `@handijitcom/data`'s own tables (`DATA_TABLES`), for `migrateModule`. */
 export const DATA_SCHEMA_STEPS: readonly string[] = [
   V1,
@@ -199,6 +222,7 @@ export const DATA_SCHEMA_STEPS: readonly string[] = [
   V7,
   V8,
   V9,
+  V10,
 ];
 
 /** SQLite's `SQLITE_READONLY`, with any extended code. */

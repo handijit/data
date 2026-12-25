@@ -7,8 +7,10 @@ import { describe, expect, onTestFinished, test } from "vitest";
 
 import {
   COMMON_COLUMNS_SQL,
+  createDataContext,
   DATA_SCHEMA_STEPS,
   hasTable,
+  journalEventSql,
   liveUniqueIndexSql,
   migrateDataTables,
   moduleSchemaVersion,
@@ -98,8 +100,8 @@ describe("migrateDataTables", () => {
       to: DATA_SCHEMA_STEPS.length,
     });
     for (const name of DATA_TABLE_NAMES) expect(hasTable(db, name)).toBe(true);
-    expect(moduleSchemaVersion(db, "data")).toBe(9);
-    expect(migrateDataTables(db)).toEqual({ from: 9, to: 9 });
+    expect(moduleSchemaVersion(db, "data")).toBe(10);
+    expect(migrateDataTables(db)).toEqual({ from: 10, to: 10 });
     const profile = (
       db.prepare("PRAGMA table_info(data_import_profile)").all() as {
         name: string;
@@ -114,7 +116,7 @@ describe("migrateDataTables", () => {
     db.exec(
       "CREATE TABLE data_schema (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); INSERT INTO data_schema VALUES (1, 1)"
     );
-    expect(migrateDataTables(db)).toEqual({ from: 1, to: 9 });
+    expect(migrateDataTables(db)).toEqual({ from: 1, to: 10 });
     expect(hasTable(db, "data_legacy_origin")).toBe(true);
   });
 
@@ -170,12 +172,50 @@ describe("migrateDataTables", () => {
     expect(plan(`SELECT * ${day} ORDER BY r.id DESC LIMIT 50`)).toContain(
       "INDEX data_journal_time_idx (table_name=? AND at>? AND at<?)"
     );
+    // Without the events of a type: still the index alone.
+    expect(
+      plan(
+        `SELECT COUNT(*) FROM data_journal j WHERE j.table_name IN ('party_contact', 'party_account')
+           AND COALESCE(${journalEventSql("j")}, '') NOT IN ('party.account.settled')`
+      )
+    ).toContain("COVERING INDEX data_journal_time_idx (table_name=?)");
     // A record's own history keeps its index.
     expect(
       plan(
         "SELECT * FROM data_journal WHERE table_name = 'party_contact' AND row_id = 'x' ORDER BY seq"
       )
     ).toContain("INDEX data_journal_row_idx (table_name=? AND row_id=?)");
+  });
+
+  // 2.20.0: the index by day says which event an entry is.
+  test("should tell an event's type, and not a changed column of that name, in an older file too", () => {
+    const db = new DatabaseSync(":memory:");
+    for (const step of DATA_SCHEMA_STEPS.slice(0, 9)) db.exec(step);
+    db.exec(
+      "CREATE TABLE data_schema (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); INSERT INTO data_schema VALUES (1, 9)"
+    );
+    const context = createDataContext(db);
+    context.journal.event({ type: "card.merged", table: "t", rowId: "1" });
+    context.journal.append({
+      table: "t",
+      rowId: "1",
+      op: "update",
+      version: 2,
+      changes: { event: ["start", "stop"] },
+    });
+    expect(migrateDataTables(db)).toEqual({ from: 9, to: 10 });
+    context.journal.event({ type: "card.settled", table: "t", rowId: "1" });
+    const types = (sql: string): unknown[] =>
+      db
+        .prepare(sql)
+        .all()
+        .map((row) => row["type"]);
+    expect(
+      types(
+        `SELECT ${journalEventSql()} AS type FROM data_journal ORDER BY seq`
+      )
+    ).toEqual(["card.merged", null, "card.settled"]);
+    expect(() => journalEventSql("j;")).toThrow("table alias");
   });
 
   // 2.4.0: the logo table takes an SVG; a logo kept before stays.
@@ -188,7 +228,7 @@ describe("migrateDataTables", () => {
     db.prepare(
       "INSERT INTO data_company_logo (id, mime, bytes, updated_at) VALUES (1, 'image/png', ?, 'x')"
     ).run(Uint8Array.from([1, 2, 3]));
-    expect(migrateDataTables(db)).toEqual({ from: 5, to: 9 });
+    expect(migrateDataTables(db)).toEqual({ from: 5, to: 10 });
     expect(
       db
         .prepare("SELECT mime, length(bytes) AS size FROM data_company_logo")
@@ -207,7 +247,7 @@ describe("migrateDataTables", () => {
     db.prepare(
       "INSERT INTO data_company (id, version, created_at, updated_at, name) VALUES ('01900000-0000-7000-8000-000000000001', 1, 'x', 'x', 'Usta Oto')"
     ).run();
-    expect(migrateDataTables(db)).toEqual({ from: 6, to: 9 });
+    expect(migrateDataTables(db)).toEqual({ from: 6, to: 10 });
     expect(
       db
         .prepare(

@@ -157,6 +157,7 @@ const SQLITE_EXPORTS = [
   "initCompany",
   "isSample",
   "isSampleable",
+  "journalEventSql",
   "legacyCompanyId",
   "legacyId",
   "legacyIdOf",

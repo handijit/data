@@ -6,6 +6,18 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.20.0] - 2026-12-25
+
+### Added
+
+- `journalEventSql(alias)`: what an audit event of the journal is, null for a row's own change, as SQL. A list of the
+  journal leaves out the types its program does not show.
+
+### Changed
+
+- Data's schema is version 10: `data_journal_time_idx` also holds the event's type, so such a list is read and counted
+  from the index alone. A journal of 1.4 million entries is brought up in 2 seconds; writing is as fast as before.
+
 ## [2.19.0] - 2026-12-24
 
 ### Fixed

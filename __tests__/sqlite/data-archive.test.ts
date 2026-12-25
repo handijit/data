@@ -103,7 +103,7 @@ describe("exportDataArchive (data contract §12.4, §4.4)", () => {
       format: 1,
       created_at: "2026-11-12T10:00:00.000Z",
       node_id: context.nodeId,
-      schemas: { data: 9, cari: 1 },
+      schemas: { data: 10, cari: 1 },
     });
     expect(schema.company_id).toEqual(expect.any(String));
     expect(schema.tables.cari_movement).toMatchObject({
