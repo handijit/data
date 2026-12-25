@@ -157,7 +157,7 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
-    "@handijitcom/config": "^1.0.1",
+    "@handijitcom/config": "^1.7.0",
     "@handijitcom/decimal": "^1.0.0",
     "@handijitcom/tr": "^1.1.0",
     "@rollup/plugin-typescript": "^12.3.1",

@@ -60,6 +60,12 @@ export default [
     },
   }),
   {
+    // It proves that a file holding SQLite's statistics is copied without them, so it has to write
+    // them; nothing is measured there.
+    files: ["__tests__/node/encrypted-parts.test.ts"],
+    rules: { "handijit/no-planner-statistics": "off" },
+  },
+  {
     files: ["scripts/**/*.mjs"],
     rules: { "no-console": "off" },
   },
